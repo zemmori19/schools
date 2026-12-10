@@ -138,6 +138,9 @@ const FX=s=>!!S.levels.find(l=>l.n==s.level)?.f;
 const PH=["التحضيري","الطور الابتدائي","الطور المتوسط","الطور الثانوي"];
 const ph=n=>{const l=S.levels.find(x=>x.n==n);if(!l)return -1;if(l.t!=null)return l.t;return /تحضير/.test(l.n)?0:/ابتدائ/.test(l.n)?1:/متوسط/.test(l.n)?2:3};
 const mon=d=>(+d.slice(5,7)-9+12)%12+1;
+let so="da";try{so=localStorage.getItem("sortOpt")??"da"}catch(e){}
+const ek=(s,x)=>{const d=x?((s.sd||{})[x]||s):s;return d.d?mon(d.d)+(+d.d.slice(8,10))/100:(d.jm||1)};
+const srt=(a,x)=>so==="n"?a.slice().sort((p,q)=>p.s.name.localeCompare(q.s.name,"ar")):so==="da"||so==="dd"?a.slice().sort((p,q)=>(ek(p.s,x)-ek(q.s,x))*(so==="dd"?-1:1)||p.s.name.localeCompare(q.s.name,"ar")):a;
 const sug=d=>{const [y,mo,da]=d.split("-").map(Number),n=new Date(y,mo,0).getDate();return Math.max(1,Math.min(sn(),Math.round(sn()*(n-da+1)/n)))};
 const fc=(d,m)=>{const j=d.jm||1;return m<j?0:(m==j?Math.min(d.js??sn(),sn())/sn():1)};
 const fz=(s,m)=>{const x=s.xm;return !x?1:m>x?0:m==x?Math.min(s.xs??sn(),sn())/sn():1};
@@ -235,7 +238,7 @@ function paySheet(k,id,m){pk=k;pid=id;pmn=m||S.due||1;const L0=k=="t"?S.teachers
 function payAdd(){const d=$("p_d").value,a=+$("p_a").value;if(!d||!a)return;S.wp.push({i:uid(),k:pk,id:pid,m:pmn,d,a});save();paySheet(pk,pid,pmn)}
 function payDel(i){S.wp=S.wp.filter(w=>w.i!=i);save();paySheet(pk,pid,pmn)}
 function phBar(){const c=k=>S.students.filter(s=>k<0||ph(s.level)==k).length,G=S.students.filter(s=>(pf<0||ph(s.level)==pf)&&(!lf||s.level==lf)&&(!sjf||s.subs.includes(sjf))&&(!hs||!isX(s))),fe=G.reduce((a,s)=>a+fm(s,Math.max(1,S.due)),0),A=G.reduce((a,s)=>a+arr(s),0),P=G.reduce((a,s)=>a+paid(s),0);
- return `<div class="tabs">${["الكل",...PH].map((n,i)=>`<button class="${pf==i-1?"pri":""}" onclick="pf=${i-1};lf='';render()">${n} (${c(i-1)})</button>`).join("")}</div>${pf>=0?`<div class="tabs">${[-1,...S.levels.map((l,k)=>k).filter(k=>ph(S.levels[k].n)==pf)].map(k=>`<button class="${(k<0?!lf:S.levels[k].n==lf)?"pri":""}" onclick="setLf(${k})">${k<0?"كل المستويات":esc(S.levels[k].n)}</button>`).join("")}</div>`:""}<div style="margin-bottom:10px"><label class="chip" style="width:fit-content"><input type="checkbox" ${hs?"checked":""} onchange="hs=this.checked;render()"> إخفاء المتوقفين</label></div><select onchange="sjf=this.value;render()" style="margin-bottom:10px">${opts(S.subjects.map(x=>x.n),sjf,"كل المواد")}</select><div class="card">${pf<0?"كل الأطوار":PH[pf]}${lf?" › "+esc(lf):""}${sjf?" › "+esc(sjf):""}: <b>${G.length}</b> تلميذ · رسوم الشهر الحالي <b>${f(fe)}</b> · المحصّل <b>${f(P)}</b> · المتأخرات <b class="${A?"neg":""}">${f(A)}</b> دج</div>`}
+ return `<div class="tabs">${["الكل",...PH].map((n,i)=>`<button class="${pf==i-1?"pri":""}" onclick="pf=${i-1};lf='';render()">${n} (${c(i-1)})</button>`).join("")}</div>${pf>=0?`<div class="tabs">${[-1,...S.levels.map((l,k)=>k).filter(k=>ph(S.levels[k].n)==pf)].map(k=>`<button class="${(k<0?!lf:S.levels[k].n==lf)?"pri":""}" onclick="setLf(${k})">${k<0?"كل المستويات":esc(S.levels[k].n)}</button>`).join("")}</div>`:""}<div style="margin-bottom:10px"><label class="chip" style="width:fit-content"><input type="checkbox" ${hs?"checked":""} onchange="hs=this.checked;render()"> إخفاء المتوقفين</label></div><select onchange="sjf=this.value;render()" style="margin-bottom:10px">${opts(S.subjects.map(x=>x.n),sjf,"كل المواد")}</select><select onchange="so=this.value;try{localStorage.setItem('sortOpt',so)}catch(e){}render()" style="margin-bottom:10px">${[["da","الترتيب: تاريخ الدخول (الأقدم أولاً)"],["dd","الترتيب: تاريخ الدخول (الأحدث أولاً)"],["n","الترتيب: حسب الاسم"],["","الترتيب: ترتيب الإدخال"]].map(([v,t])=>`<option value="${v}" ${so===v?"selected":""}>${t}</option>`).join("")}</select><div class="card">${pf<0?"كل الأطوار":PH[pf]}${lf?" › "+esc(lf):""}${sjf?" › "+esc(sjf):""}: <b>${G.length}</b> تلميذ · رسوم الشهر الحالي <b>${f(fe)}</b> · المحصّل <b>${f(P)}</b> · المتأخرات <b class="${A?"neg":""}">${f(A)}</b> دج</div>`}
 function xChg(){const d=$("f_x").value;if(d)$("f_xs").value=Math.max(1,Math.min(sn(),Math.round(sn()*(+d.slice(8,10))/new Date(+d.slice(0,4),+d.slice(5,7),0).getDate())))}
 const APP_URL=location.href.split("#")[0];
 function qrSvg(s){const q=qrcode(0,"M");q.addData((S.url||APP_URL)+"#att-"+s.id);q.make();return q.createSvgTag(4,2)}
@@ -271,11 +274,11 @@ function sl(){
  for(const l of S.levels){if((pf>=0&&ph(l.n)!=pf)||(lf&&l.n!=lf))continue;const g=B.filter(z=>z.s.level==l.n);if(!g.length)continue;
   if(pf<0&&ph(l.n)!=lp){lp=ph(l.n);o+=`<h3 style="color:var(--pr);border-bottom:2px solid var(--pr)">${PH[lp]}</h3>`}
   o+=`<h3>${esc(l.n)} (${g.length})</h3>`;
-  if(l.f){o+=g.map(z=>row(z)).join("");continue}
+  if(l.f){o+=srt(g).map(z=>row(z)).join("");continue}
   const shown=new Set();
-  for(const x of S.subjects.map(y=>y.n)){if(sjf&&x!=sjf)continue;const gs=g.filter(z=>z.s.subs.includes(x));if(gs.length){gs.forEach(z=>shown.add(z.i));o+=`<h4>${esc(x)} (${gs.length})</h4>`+gs.map(z=>row(z,x)).join("")}}
-  const rest=g.filter(z=>!shown.has(z.i));if(rest.length)o+=`<h4>بدون مواد (${rest.length})</h4>`+rest.map(z=>row(z)).join("")}
- if(pf<0&&!lf&&!sjf){const orp=B.filter(z=>!S.levels.some(l=>l.n==z.s.level));if(orp.length)o+=`<h3>مستوى غير معرّف (${orp.length})</h3>`+orp.map(z=>row(z)).join("")}
+  for(const x of S.subjects.map(y=>y.n)){if(sjf&&x!=sjf)continue;const gs=g.filter(z=>z.s.subs.includes(x));if(gs.length){gs.forEach(z=>shown.add(z.i));o+=`<h4>${esc(x)} (${gs.length})</h4>`+srt(gs,x).map(z=>row(z,x)).join("")}}
+  const rest=g.filter(z=>!shown.has(z.i));if(rest.length)o+=`<h4>بدون مواد (${rest.length})</h4>`+srt(rest).map(z=>row(z)).join("")}
+ if(pf<0&&!lf&&!sjf){const orp=B.filter(z=>!S.levels.some(l=>l.n==z.s.level));if(orp.length)o+=`<h3>مستوى غير معرّف (${orp.length})</h3>`+srt(orp).map(z=>row(z)).join("")}
  return o||'<div class="k">لا يوجد تلاميذ</div>'}
 function sl0(){const L=S.students.map((s,i)=>({s,i})).filter(x=>x.s.name.includes(q)&&(pf<0||ph(x.s.level)==pf));
  const row=({s,i})=>{const a=arr(s);return `<div class="item" onclick="editS(${i})"><div>${esc(s.name)}<small>${esc(s.level)}${FX(s)&&s.d?" · دخل "+s.d:""} · ${f(fee(s))} دج/شهر</small></div><span class="b ${a?"neg":"pos"}">${a?"متأخر "+f(a):"مسدد"}</span></div>`};return !L.length?'<div class="k">لا يوجد تلاميذ</div>':pf>=0?L.map(row).join(""):PH.map((n,k)=>{const g=L.filter(x=>ph(x.s.level)==k);return g.length?`<h3>${n} (${g.length})</h3>`+g.map(row).join(""):""}).join("")+L.filter(x=>ph(x.s.level)<0).map(row).join("")}
@@ -322,7 +325,7 @@ async function exportX(){
   const wp=(S.wp||[]).map(w=>{const p=(w.k=="t"?S.teachers:S.staff).find(x=>x.id==w.id);return [p?p.n:"—",w.k=="t"?"أستاذ":"موظف",M[w.m-1],w.d,w.a]});
   const wb=XLSX.utils.book_new();wb.Workbook={Views:[{RTL:true}]};
   [['الخلاصة',A(['الشهر','المداخيل','المصاريف','الفائدة','التراكمي'],mon)],
-   ...PH.map((n,k)=>[n,A(['الاسم','المستوى','المواد','التخفيض %','تاريخ الدخول (للتحضيري)','حصص شهر الدخول','تاريخ التوقف','حصص شهر التوقف','الرسوم الشهرية',...M,'مجموع المدفوع','المستحق حتى اليوم','المتأخرات'],S.students.filter(s=>ph(s.level)==k).sort((a,b)=>S.levels.findIndex(l=>l.n==a.level)-S.levels.findIndex(l=>l.n==b.level)).map(stF))]),
+   ...PH.map((n,k)=>[n,A(['الاسم','المستوى','المواد','التخفيض %','تاريخ الدخول (للتحضيري)','حصص شهر الدخول','تاريخ التوقف','حصص شهر التوقف','الرسوم الشهرية',...M,'مجموع المدفوع','المستحق حتى اليوم','المتأخرات'],S.students.filter(s=>ph(s.level)==k).sort((a,b)=>S.levels.findIndex(l=>l.n==a.level)-S.levels.findIndex(l=>l.n==b.level)||ek(a)-ek(b)).map(stF))]),
    ['أجور الأساتذة',A(['الاسم','المادة','المستوى','النسبة',...M,'الإجمالي'],te)],
    ['الموظفون',A(['الاسم','الراتب الشهري'],sf)],
    ['مصاريف أخرى',A(['الشهر','البند','المبلغ'],ep)],
