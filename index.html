@@ -115,7 +115,7 @@ function impData(o){if(o&&typeof o.json=="string")try{o=JSON.parse(o.json)}catch
  if(!o||!Array.isArray(o.students))return toast("هذا الملف لا يحتوي بيانات التطبيق");
  form("استيراد البيانات",`<p>سيتم <b>استبدال</b> بيانات التطبيق الحالية بما يلي: <b>${o.students.length}</b> تلميذ، <b>${(o.teachers||[]).length}</b> أستاذ، <b>${(o.staff||[]).length}</b> موظف.</p>`,()=>{S=norm(o);cache();toast("تم الاستيراد")})}
 function expJson(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:"application/json"}));a.download="school-backup-"+today()+".json";a.click()}
-const VER="2026-12-10.3";
+const VER="2026-12-12.2";
 function hardRefresh(){const done=()=>location.reload();(navigator.serviceWorker?navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))):Promise.resolve()).then(()=>window.caches?caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k)))):0).then(done,done)}
 function logout(){clearInterval(pt);cl={ready:false,sess:null,school:null,ver:0,err:"",busy:false,e:""};localStorage.removeItem("sbSess");localStorage.removeItem(K);S=def();render()}
 function gated(){if(!CLOUD||(cl.sess&&cl.ready&&cl.school)){document.body.classList.remove("gate");return false}
@@ -152,16 +152,21 @@ const fm=(s,m)=>{const l=S.levels.find(y=>y.n==s.level);return !l?0:l.f?fee(s)*M
 const dueTo=s=>{let a=0;for(let m=1;m<=S.due;m++)a+=fm(s,m);return a};
 const arr=s=>Math.max(0,dueTo(s)-paid(s));
 const tp=(t,m)=>{const x=S.subjects.find(y=>y.n==t.sub);if(!x)return 0;let a=0;
- for(const s of S.students){if((t.lv&&s.level!=t.lv)||!s.subs.includes(t.sub))continue;const w=sf(s,m,t.sub);if(S.basis=="due")a+=m<=S.due?w:0;else{const T=fm(s,m);a+=T?(+s.pay[m]||0)*w/T:(+s.pay[m]||0)/s.subs.length}}return a*x.pc/100};
+ for(const s of S.students){if((t.lv&&s.level!=t.lv)||!s.subs.includes(t.sub))continue;const w=sf(s,m,t.sub);if(S.basis=="due")a+=m<=S.due?w:0;else{const T=fm(s,m);a+=T?(+s.pay[m]||0)*w/T:(+s.pay[m]||0)/s.subs.length}}return a*pcAt(t,m,x)/100};
 const inc=m=>S.students.reduce((a,s)=>a+(+s.pay[m]||0),0);
-const fx=m=>m<=S.due?(+S.rent||0)+S.staff.reduce((a,b)=>a+(+b.s||0),0):0;
+const incP=m=>S.students.reduce((a,s)=>a+(ph(s.level)==0?(+s.pay[m]||0):0),0);
+const valAt=(b,h,m)=>{let v=+b||0,k=0;for(const e of h||[])if(e.m<=m&&e.m>=k){v=+e.a||0;k=e.m}return v};
+const setAt=(o,bk,hk,m,a)=>{if(m<=1)o[bk]=a;else o[hk]=(o[hk]||[]).filter(e=>e.m!=m).concat({m,a}).sort((x,y)=>x.m-y.m)};
+const rentAt=m=>valAt(S.rent,S.rh,m),salAt=(t,m)=>valAt(t.s,t.h,m),fp=n=>String(Math.round((+n||0)*100)/100);
+const pcAt=(t,m,x)=>{x=x||S.subjects.find(y=>y.n==t.sub);return valAt(t.pc!=null&&t.pc!==""?t.pc:(x?x.pc:0),t.ph,m)};
+const fx=m=>m<=S.due?rentAt(m)+S.staff.reduce((a,b)=>a+salAt(b,m),0):0;
 const tps=m=>S.teachers.reduce((a,t)=>a+tp(t,m),0);
 const oth=m=>S.exp.filter(e=>e.m==m).reduce((a,e)=>a+(+e.a||0),0);
 const ex=m=>fx(m)+tps(m)+oth(m);
 const tyear=t=>M.reduce((a,_,i)=>a+tp(t,i+1),0);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
-const pdue=(k,p,m)=>k=="t"?tp(p,m):(m<=S.due?+p.s||0:0);
+const pdue=(k,p,m)=>k=="t"?tp(p,m):(m<=S.due?salAt(p,m):0);
 const ppaid=(k,p,m)=>(S.wp||[]).filter(w=>w.k==k&&w.id==p.id&&(m?w.m==m:1)).reduce((a,w)=>a+(+w.a||0),0);
 const prest=(k,p)=>{let r=0;for(let m=1;m<=12;m++)r+=Math.max(0,pdue(k,p,m)-ppaid(k,p,m));return r};
 const pst=(k,p)=>{const r=prest(k,p),l=(S.wp||[]).filter(w=>w.k==k&&w.id==p.id).map(w=>w.d).sort().pop();return(r?"متبقٍ "+f(r)+" دج":"مسدّد")+(l?" · آخر دفع "+l:"")};
@@ -177,31 +182,36 @@ const card=(k,v,c="")=>`<div class="card"><div class="k">${k}</div><div class="v
 const opts=(arr,sel,all)=>(all?`<option value="">${all}</option>`:"")+arr.map(x=>`<option ${x==sel?"selected":""}>${esc(x)}</option>`).join("");
 
 const V={
-home(){let I=0,E=0,c=0,r="";
- for(let m=1;m<=12;m++){const i=inc(m),e=ex(m);if(m>S.due&&!i&&!e)continue;I+=i;E+=e;c+=i-e;
-  r+=`<tr><td>${M[m-1]}</td><td>${f(i)}</td><td>${f(e)}</td><td class="${i-e<0?"neg":"pos"}">${f(i-e)}</td><td class="${c<0?"neg":"pos"}">${f(c)}</td></tr>`}
+home(){let I=0,IP=0,E=0,c=0,r="";
+ for(let m=1;m<=12;m++){const i=inc(m),ip=incP(m),e=ex(m);if(m>S.due&&!i&&!e)continue;I+=i;IP+=ip;E+=e;c+=i-e;
+  r+=`<tr><td>${M[m-1]}</td><td>${f(ip)}</td><td>${f(i-ip)}</td><td>${f(e)}</td><td class="${i-e<0?"neg":"pos"}">${f(i-e)}</td><td class="${c<0?"neg":"pos"}">${f(c)}</td></tr>`}
+ r+=`<tr style="font-weight:700"><td>المجموع</td><td>${f(IP)}</td><td>${f(I-IP)}</td><td>${f(E)}</td><td class="${I-E<0?"neg":"pos"}">${f(I-E)}</td><td></td></tr>`;
  const P=I-E,A=S.students.reduce((a,s)=>a+arr(s),0),U=S.teachers.reduce((a,t)=>a+prest("t",t),0)+S.staff.reduce((a,t)=>a+prest("f",t),0);
- return `<h2>${esc(S.name)}</h2><div class="grid">${card("المداخيل المحصّلة",f(I)+" دج")}${card("المصاريف",f(E)+" دج")}
- ${card("صافي الفائدة",f(P)+" دج",P<0?"neg":"pos")}${card("هامش الفائدة",I?Math.round(P/I*100)+"%":"-",P<0?"neg":"pos")}
+ return `<h2>${esc(S.name)}</h2><div class="grid">${card("المداخيل المحصّلة",f(I)+" دج")}${card("المصاريف",f(E)+" دج")}</div>
+ <div class="grid">${card("مداخيل التحضيري",f(IP)+" دج")}${card("مداخيل دروس الدعم",f(I-IP)+" دج")}</div>
+ <div class="grid">${card("صافي الفائدة",f(P)+" دج",P<0?"neg":"pos")}${card("هامش الفائدة",I?Math.round(P/I*100)+"%":"-",P<0?"neg":"pos")}
  ${card("المتأخرات",f(A)+" دج",A?"neg":"")}${card("عدد التلاميذ",S.students.filter(s=>!isX(s)).length+(S.students.some(isX)?" (+"+S.students.filter(isX).length+" متوقف)":""))}${card("أجور غير مدفوعة",f(U)+" دج",U?"neg":"")}</div>
- <h3>الحصيلة الشهرية</h3><div class="card wrap"><table><tr><th>الشهر</th><th>مداخيل</th><th>مصاريف</th><th>فائدة</th><th>تراكمي</th></tr>${r}</table></div><button class="pri fab" onclick="exportX()">⬇️ تصدير البيانات إلى إكسيل</button>`},
+ <h3>الحصيلة الشهرية</h3><div class="card wrap"><table><tr><th>الشهر</th><th>التحضيري</th><th>دروس الدعم</th><th>مصاريف</th><th>فائدة</th><th>تراكمي</th></tr>${r}</table></div><button class="pri fab" onclick="exportX()">⬇️ تصدير البيانات إلى إكسيل</button>`},
 
 students(){return `<h2>التلاميذ</h2><button class="pri fab" onclick="editS(-1)">+ تلميذ جديد</button>${phBar()}
  <input placeholder="بحث بالاسم…" value="${esc(q)}" oninput="q=this.value;$('list').innerHTML=sl()" style="margin-bottom:10px"><div id="list">${sl()}</div>`},
 
-teachers(){const sm=S.staff.reduce((a,b)=>a+(+b.s||0),0);let T=0;
+teachers(){const sm=S.staff.reduce((a,b)=>a+salAt(b,S.due||1),0);let T=0;
  return `<h2>الأجور</h2><h3>أساتذة الدعم (نسبة من مبالغ مادتهم)</h3><button class="pri fab" onclick="editT(-1)">+ أستاذ</button>
- ${S.teachers.map((t,i)=>{const y=tyear(t);T+=y;return `<div class="item" onclick="paySheet('t','${t.id}')"><div>${esc(t.n)}<small>${esc(t.sub)} · ${esc(t.lv||"كل المستويات")}</small><small>${pst("t",t)}</small></div><b>${f(y)} دج</b></div>`}).join("")||'<div class="k">لا يوجد أساتذة بعد</div>'}
+ ${S.teachers.map((t,i)=>{const y=tyear(t);T+=y;return `<div class="item" onclick="paySheet('t','${t.id}')"><div>${esc(t.n)}<small>${esc(t.sub)} · ${esc(t.lv||"كل المستويات")} · نسبة ${fp(pcAt(t,S.due||1))}%</small><small>${pst("t",t)}</small></div><b>${f(y)} دج</b></div>`}).join("")||'<div class="k">لا يوجد أساتذة بعد</div>'}
  <h3>المربون والعمال (راتب شهري ثابت)</h3><button class="fab" onclick="editF(-1)">+ موظف</button>
- ${S.staff.map((t,i)=>`<div class="item" onclick="paySheet('f','${t.id}')"><div>${esc(t.n)}<small>${pst("f",t)}</small></div><b>${f(t.s)} دج/شهر</b></div>`).join("")}
+ ${S.staff.map((t,i)=>`<div class="item" onclick="paySheet('f','${t.id}')"><div>${esc(t.n)}<small>${pst("f",t)}</small></div><b>${f(salAt(t,S.due||1))} دج/شهر</b></div>`).join("")}
  <div class="card">أجور الأساتذة حتى اليوم: <b>${f(T)} دج</b><br>رواتب ثابتة شهرياً: <b>${f(sm)} دج</b></div>`},
 
 exp(){em=em||S.due||1;const L=S.exp.map((e,i)=>({e,i})).filter(x=>x.e.m==em);
  return `<h2>المصاريف</h2><label>الشهر</label><select onchange="em=+this.value;render()">${M.map((n,i)=>`<option value="${i+1}" ${i+1==em?"selected":""}>${n}</option>`).join("")}</select>
- <h3>تلقائية</h3><div class="card">الإيجار: <b>${f(em<=S.due?S.rent:0)}</b><br>رواتب المربين والعمال: <b>${f(em<=S.due?S.staff.reduce((a,b)=>a+(+b.s||0),0):0)}</b><br>أجور الأساتذة: <b>${f(tps(em))}</b></div>
+ <h3>المصاريف الثابتة</h3><div class="item" onclick="editRent()"><div>الإيجار الشهري<small>اضغط للتعديل</small></div><b>${f(em<=S.due?rentAt(em):0)} دج</b></div>
+ ${S.staff.map((t,i)=>`<div class="item" onclick="editF(${i})"><div>${esc(t.n)}<small>راتب شهري · اضغط للتعديل</small></div><b>${f(em<=S.due?salAt(t,em):0)} دج</b></div>`).join("")}
+ <div class="row" style="margin:0 0 10px"><button onclick="editF(-1)">+ موظف</button></div>
+ <div class="item" onclick="go('teachers')"><div>أجور الأساتذة<small>تُحسب تلقائياً من نسبة كل أستاذ</small></div><b>${f(tps(em))} دج</b></div>
  <h3>مصاريف أخرى</h3><div class="card"><input id="el" placeholder="البند (كهرباء، ماء، كتب…)"><label>المبلغ (دج)</label><input id="ea" type="number" inputmode="numeric">
  <div class="row"><button class="pri" onclick="addE()">إضافة</button></div></div>
- ${L.map(x=>`<div class="item" onclick="delE(${x.i})"><div>${esc(x.e.l)}<small>اضغط للحذف</small></div><b>${f(x.e.a)} دج</b></div>`).join("")}
+ ${L.map(x=>`<div class="item" onclick="editE(${x.i})"><div>${esc(x.e.l)}<small>اضغط للتعديل أو الحذف</small></div><b>${f(x.e.a)} دج</b></div>`).join("")}
  <div class="card">إجمالي مصاريف ${M[em-1]}: <b>${f(ex(em))} دج</b></div>`},
 
 att(){ad=ad||today();return `<h2>الحضور برمز QR</h2><div class="card"><label>التاريخ</label><input type="date" value="${ad}" onchange="scanStop();ad=this.value;render()">
@@ -212,13 +222,13 @@ att(){ad=ad||today();return `<h2>الحضور برمز QR</h2><div class="card">
 cards(){return `<h2>بطاقات QR</h2><div class="k noprint" style="margin-bottom:8px">للطباعة أو الحفظ: من قائمة الصفحة اختر Export ← PDF.</div><div class="qg">${S.students.filter(s=>!isX(s)).map(s=>`<div class="qc"><div class="qr">${qrSvg(s)}</div><b>${esc(s.name)}</b><small>${esc(s.level)}</small></div>`).join("")||'<div class="k">لا يوجد تلاميذ</div>'}</div><button class="noprint" onclick="go('att')">رجوع</button>`},
 set(){return `<h2>الإعدادات</h2><div class="card"><label>اسم المدرسة</label><input value="${esc(S.name)}" onchange="S.name=this.value;save()">
  <label>عدد الأشهر المستحقة حتى اليوم</label><select onchange="S.due=+this.value;save()">${M.map((n,i)=>`<option value="${i+1}" ${i+1==S.due?"selected":""}>${i+1} — حتى ${n}</option>`).join("")}</select>
- <label>الإيجار الشهري (دج)</label><input type="number" value="${S.rent}" onchange="S.rent=+this.value;save()">
+ <label>الإيجار الشهري (دج) — من بداية السنة. للتعديل من شهر معيّن: تبويب المصاريف</label><input type="number" value="${S.rent}" onchange="S.rent=+this.value;save()">
  <label>عدد الحصص الشهرية لكل مادة</label><input type="number" min="1" value="${sn()}" onchange="S.sess=Math.max(1,+this.value||4);save()">
  <label>رابط التطبيق (يُضمَّن في رموز QR)</label><input value="${esc(S.url||APP_URL)}" onchange="S.url=this.value.trim();save()">
  <label>أساس حساب أجر الأستاذ</label><select onchange="S.basis=this.value;save()"><option value="due" ${S.basis=="due"?"selected":""}>المستحق (بعد التخفيض)</option><option value="paid" ${S.basis=="paid"?"selected":""}>المحصّل فعلاً</option></select></div>
  <h3>المستويات والأسعار (دج/مادة شهرياً)</h3><div class="card">${S.levels.map((l,i)=>`<div class="ln"><input value="${esc(l.n)}" onchange="ren('levels',${i},this.value)"><input type="number" value="${l.p}" onchange="S.levels[${i}].p=+this.value;save()"><label style="margin:0"><input type="checkbox" ${l.f?"checked":""} onchange="S.levels[${i}].f=this.checked?1:0;save()"> ثابت</label><button class="del" onclick="S.levels.splice(${i},1);save();render()">✕</button><select onchange="S.levels[${i}].t=+this.value;save()" style="grid-column:1/-1">${PH.map((n,k)=>`<option value="${k}" ${ph(l.n)==k?"selected":""}>${n}</option>`).join("")}</select></div>`).join("")}
  <button onclick="S.levels.push({n:'مستوى جديد',p:1000,t:1});save();render()">+ مستوى</button><div class="k" style="margin-top:6px">«ثابت»: سعر شهري واحد مهما كان عدد المواد (مثل التحضيري).</div></div>
- <h3>المواد ونسبة الأستاذ %</h3><div class="card">${S.subjects.map((l,i)=>`<div class="ln"><input value="${esc(l.n)}" onchange="ren('subjects',${i},this.value)"><input type="number" value="${l.pc}" onchange="S.subjects[${i}].pc=+this.value;save()"><span></span><button class="del" onclick="S.subjects.splice(${i},1);save();render()">✕</button></div>`).join("")}
+ <h3>المواد ونسبة الأستاذ %</h3><div class="card"><div class="k" style="margin-bottom:8px">هذه النسبة الافتراضية لأساتذة المادة. لتخصيص نسبة أستاذ بعينه: تبويب الأجور ← الأستاذ.</div>${S.subjects.map((l,i)=>`<div class="ln"><input value="${esc(l.n)}" onchange="ren('subjects',${i},this.value)"><input type="number" value="${l.pc}" onchange="S.subjects[${i}].pc=+this.value;save()"><span></span><button class="del" onclick="S.subjects.splice(${i},1);save();render()">✕</button></div>`).join("")}
  <button onclick="S.subjects.push({n:'مادة جديدة',pc:50});save();render()">+ مادة</button></div>
  <button class="pri fab" onclick="exportX()">⬇️ تصدير البيانات إلى إكسيل</button>
  <h3>نسخة احتياطية</h3><div class="card"><div class="row"><button onclick="expJson()">تصدير (JSON)</button><button onclick="pickJson(impData)">استيراد (JSON)</button></div><div class="k" style="margin-top:8px">إصدار التطبيق: ${VER}</div><div class="row" style="margin-top:6px"><button onclick="hardRefresh()">تحديث التطبيق (مسح الذاكرة المؤقتة)</button></div></div>
@@ -285,6 +295,16 @@ function sl(){
 function sl0(){const L=S.students.map((s,i)=>({s,i})).filter(x=>x.s.name.includes(q)&&(pf<0||ph(x.s.level)==pf));
  const row=({s,i})=>{const a=arr(s);return `<div class="item" onclick="editS(${i})"><div>${esc(s.name)}<small>${esc(s.level)}${FX(s)&&s.d?" · دخل "+s.d:""} · ${f(fee(s))} دج/شهر</small></div><span class="b ${a?"neg":"pos"}">${a?"متأخر "+f(a):"مسدد"}</span></div>`};return !L.length?'<div class="k">لا يوجد تلاميذ</div>':pf>=0?L.map(row).join(""):PH.map((n,k)=>{const g=L.filter(x=>ph(x.s.level)==k);return g.length?`<h3>${n} (${g.length})</h3>`+g.map(row).join(""):""}).join("")+L.filter(x=>ph(x.s.level)<0).map(row).join("")}
 function addE(){const l=$("el").value.trim(),a=+$("ea").value;if(!l||!a)return;S.exp.push({m:em,l,a});save();render()}
+const moOpts=c=>M.map((n,k)=>`<option value="${k+1}" ${k+1==c?"selected":""}>${n}</option>`).join("");
+const histBox=(base,h,kind,i,u)=>{const L=[{m:1,a:base,b:1},...(h||[]).filter(e=>e.m>1).sort((x,y)=>x.m-y.m)],F=u=="%"?fp:f;
+ return `<h4>سجل التعديلات</h4>`+L.map(e=>`<div class="item" style="cursor:default"><div>من ${M[e.m-1]}</div><b>${F(e.a)} ${u}</b>${e.b?"":`<button class="del" onclick="delH('${kind}',${i},${e.m})">✕</button>`}</div>`).join("")+`<div class="k">كل قيمة تسري من شهرها إلى أن يأتي تعديل بعدها، والأشهر السابقة لا تتغيّر.</div>`};
+function delH(k,i,m){const o=k=="rent"?S:k=="staff"?S.staff[i]:S.teachers[i],hk=k=="rent"?"rh":k=="staff"?"h":"ph";o[hk]=(o[hk]||[]).filter(e=>e.m!=m);save();render();k=="rent"?editRent():k=="staff"?editF(i):editT(i)}
+function editRent(){const cm=em||S.due||1;window.__hv=m=>rentAt(m);
+ form("الإيجار الشهري",`<label>يسري من شهر</label><select id="r_m" onchange="$('r_a').value=__hv(+this.value);$('r_a').dataset.o=$('r_a').value">${moOpts(cm)}</select><label>المبلغ (دج)</label><input id="r_a" type="number" inputmode="numeric" value="${rentAt(cm)}" data-o="${rentAt(cm)}">${histBox(S.rent,S.rh,"rent",0,"دج")}`,
+ ()=>{const v=$("r_a").value,m=+$("r_m").value;if(v===""||!(+v>=0))return false;if(v!==$("r_a").dataset.o&&+v!==rentAt(m))setAt(S,"rent","rh",m,+v)})}
+function editE(i){const e=S.exp[i];if(!e)return;
+ form("تعديل مصروف",`<label>البند</label><input id="e_l" value="${esc(e.l)}"><label>المبلغ (دج)</label><input id="e_a" type="number" inputmode="numeric" value="${e.a}"><label>الشهر</label><select id="e_m">${M.map((n,k)=>`<option value="${k+1}" ${k+1==e.m?"selected":""}>${n}</option>`).join("")}</select>`,
+ ()=>{const l=$("e_l").value.trim(),a=+$("e_a").value;if(!l||!(a>0))return false;S.exp[i]={m:+$("e_m").value,l,a};em=+$("e_m").value},()=>{S.exp.splice(i,1)})}
 function delE(i){form("حذف مصروف",`<p>${esc(S.exp[i].l)} — ${f(S.exp[i].a)} دج</p>`,()=>{S.exp.splice(i,1)})}
 function editS(i){const s=i<0?{name:"",level:(S.levels.find(l=>pf<0||ph(l.n)==pf)||S.levels[0])?.n,subs:[],disc:0,jm:1,js:sn(),pay:{}}:S.students[i];
  form(i<0?"تلميذ جديد":"تعديل التلميذ",`<label>الاسم واللقب</label><input id="f_n" value="${esc(s.name)}">
@@ -303,13 +323,25 @@ function editS(i){const s=i<0?{name:"",level:(S.levels.find(l=>pf<0||ph(l.n)==pf
  ()=>{const o={name:$("f_n").value.trim(),level:$("f_l").value,subs:[...document.querySelectorAll(".f_s:checked")].map(x=>x.value),disc:+$("f_d").value||0,d:$("f_j").value,jm:$("f_j").value?mon($("f_j").value):(s.jm||1),js:+$("f_h").value,xd:$("f_x").value,xm:$("f_x").value?mon($("f_x").value):0,xs:+$("f_xs").value,pay:{},sd:{}};const J={},H={};document.querySelectorAll(".f_jd").forEach(x=>J[x.dataset.s]=x.value);document.querySelectorAll(".f_js").forEach(x=>H[x.dataset.s]=+x.value);o.subs.forEach(n=>o.sd[n]={d:J[n]||"",jm:J[n]?mon(J[n]):((s.sd||{})[n]?.jm||s.jm||1),js:H[n]});
   document.querySelectorAll(".f_p").forEach(x=>{if(x.value!=="")o.pay[x.dataset.m]=+x.value});if(!o.name)return false;if(FX(o))o.subs=[],o.sd={};i<0?S.students.push(o):S.students[i]=o},
  i<0?0:()=>S.students.splice(i,1))}
-function editT(i){const t=i<0?{n:"",lv:"",sub:S.subjects[0]?.n}:S.teachers[i];
+function editT(i){const t=i<0?{n:"",lv:"",sub:S.subjects[0]?.n}:S.teachers[i],cm=em||S.due||1,dx=n=>S.subjects.find(y=>y.n==n),cur=m=>fp(pcAt(t,m,dx(t.sub)));window.__hv=cur;
+ const base=t.pc!=null&&t.pc!==""?t.pc:(dx(t.sub)?.pc||0);
  form(i<0?"أستاذ جديد":"تعديل الأستاذ",`<label>الاسم</label><input id="t_n" value="${esc(t.n)}"><label>المادة</label><select id="t_s">${opts(S.subjects.map(x=>x.n),t.sub)}</select>
- <label>المستوى</label><select id="t_l">${opts(S.levels.map(x=>x.n),t.lv,"كل المستويات")}</select>`,
- ()=>{const o={n:$("t_n").value.trim(),sub:$("t_s").value,lv:$("t_l").value};if(!o.n)return false;i<0?S.teachers.push(o):S.teachers[i]=o},i<0?0:()=>{S.wp=S.wp.filter(w=>w.id!=S.teachers[i].id);S.teachers.splice(i,1)})}
-function editF(i){const t=i<0?{n:"",s:""}:S.staff[i];
- form(i<0?"موظف جديد":"تعديل الموظف",`<label>الاسم / الوظيفة</label><input id="g_n" value="${esc(t.n)}"><label>الراتب الشهري (دج)</label><input id="g_s" type="number" inputmode="numeric" value="${t.s}">`,
- ()=>{const o={n:$("g_n").value.trim(),s:+$("g_s").value||0};if(!o.n)return false;i<0?S.staff.push(o):S.staff[i]=o},i<0?0:()=>{S.wp=S.wp.filter(w=>w.id!=S.staff[i].id);S.staff.splice(i,1)})}
+ <label>المستوى</label><select id="t_l">${opts(S.levels.map(x=>x.n),t.lv,"كل المستويات")}</select>
+ ${i<0?`<label>نسبة الأستاذ % (اتركها فارغة لاستعمال نسبة المادة)</label><input id="t_p" type="number" step="0.5" min="0" max="100" placeholder="${dx(t.sub)?dx(t.sub).pc:50}">`
+ :`<label>النسبة تسري من شهر</label><select id="t_m" onchange="$('t_p').value=__hv(+this.value);$('t_p').dataset.o=$('t_p').value">${moOpts(cm)}</select><label>نسبة الأستاذ من مبالغ مادته %</label><input id="t_p" type="number" step="0.5" min="0" max="100" value="${cur(cm)}" data-o="${cur(cm)}">
+ <label class="chip" style="width:fit-content"><input type="checkbox" id="t_r"> إعادة النسبة الافتراضية للمادة (حذف التخصيص)</label>${histBox(base,t.ph,"teacher",i,"%")}`}`,
+ ()=>{const n=$("t_n").value.trim();if(!n)return false;const o=Object.assign({},t,{n,sub:$("t_s").value,lv:$("t_l").value}),pv=$("t_p").value;
+  if(i<0){if(pv!==""){const a=+pv;if(!(a>=0&&a<=100))return false;o.pc=a}}
+  else if($("t_r").checked){delete o.pc;o.ph=[]}
+  else if(pv!==$("t_p").dataset.o){const a=+pv,m=+$("t_m").value;if(pv===""||!(a>=0&&a<=100))return false;if(fp(a)!==fp(pcAt(o,m,dx(o.sub))))setAt(o,"pc","ph",m,a)}
+  i<0?S.teachers.push(o):S.teachers[i]=o},i<0?0:()=>{S.wp=S.wp.filter(w=>w.id!=S.teachers[i].id);S.teachers.splice(i,1)})}
+function editF(i){const t=i<0?{n:"",s:""}:S.staff[i],cm=em||S.due||1;window.__hv=m=>salAt(t,m);
+ form(i<0?"موظف جديد":"تعديل الموظف",`<label>الاسم / الوظيفة</label><input id="g_n" value="${esc(t.n)}">
+ ${i<0?`<label>الراتب الشهري (دج)</label><input id="g_s" type="number" inputmode="numeric">`
+ :`<label>الراتب يسري من شهر</label><select id="g_m" onchange="$('g_s').value=__hv(+this.value);$('g_s').dataset.o=$('g_s').value">${moOpts(cm)}</select><label>الراتب الشهري (دج)</label><input id="g_s" type="number" inputmode="numeric" value="${salAt(t,cm)}" data-o="${salAt(t,cm)}">${histBox(t.s,t.h,"staff",i,"دج")}`}`,
+ ()=>{const n=$("g_n").value.trim();if(!n)return false;const o=Object.assign({},t,{n}),v=$("g_s").value;
+  if(i<0)o.s=+v||0;else if(v!==$("g_s").dataset.o){const a=+v,m=+$("g_m").value;if(v===""||!(a>=0))return false;if(a!==salAt(o,m))setAt(o,"s","h",m,a)}
+  i<0?S.staff.push(o):S.staff[i]=o},i<0?0:()=>{S.wp=S.wp.filter(w=>w.id!=S.staff[i].id);S.staff.splice(i,1)})}
 const msg=t=>form('تنبيه',`<p>${t}</p>`,()=>{});
 async function exportX(){
  try{
@@ -318,15 +350,15 @@ async function exportX(){
   if(window.claude&&!d)return msg('التصدير غير متاح في هذا العرض. افتح الصفحة من تطبيق Claude أو المتصفح.');
   const A=(h,rows)=>XLSX.utils.aoa_to_sheet([h,...rows]);
   const mon=[];let c=0;
-  for(let m=1;m<=12;m++){const i=inc(m),e=ex(m);if(m>S.due&&!i&&!e)continue;c+=i-e;mon.push([M[m-1],i,e,i-e,c])}
+  for(let m=1;m<=12;m++){const i=inc(m),e=ex(m);if(m>S.due&&!i&&!e)continue;c+=i-e;mon.push([M[m-1],incP(m),i-incP(m),i,e,i-e,c])}
   const stF=s=>[s.name,s.level,s.subs.map(x=>{const d=(s.sd||{})[x]||s;return x+' ('+(d.d||M[(d.jm||1)-1])+'، '+(d.js??sn())+' حصص)'}).join('؛ '),s.disc||0,FX(s)?(s.d||M[(s.jm||1)-1]):'—',FX(s)?(s.js??sn()):'—',s.xm?(s.xd||M[s.xm-1]):'—',s.xm?(s.xs??sn()):'—',fee(s),...M.map((_,k)=>+s.pay[k+1]||0),paid(s),dueTo(s),arr(s)];
-  const te=S.teachers.map(t=>[t.n,t.sub,t.lv||'كل المستويات',((S.subjects.find(x=>x.n==t.sub)||{}).pc||0)/100,...M.map((_,k)=>tp(t,k+1)),tyear(t)]);
-  const sf=S.staff.map(x=>[x.n,x.s]);
+  const te=S.teachers.map(t=>[t.n,t.sub,t.lv||'كل المستويات',pcAt(t,S.due||1)/100,...M.map((_,k)=>tp(t,k+1)),tyear(t)]);
+  const sf=S.staff.map(x=>[x.n,salAt(x,S.due||1)]);
   const ep=S.exp.map(e=>[M[e.m-1],e.l,e.a]);
   const at=(S.att||[]).slice().sort((a,b)=>a.d.localeCompare(b.d)).map(a=>{const s=S.students.find(z=>z.id==a.id)||{};return [a.d,s.name||'—',s.level||'',a.x||'عام']});
   const wp=(S.wp||[]).map(w=>{const p=(w.k=="t"?S.teachers:S.staff).find(x=>x.id==w.id);return [p?p.n:"—",w.k=="t"?"أستاذ":"موظف",M[w.m-1],w.d,w.a]});
   const wb=XLSX.utils.book_new();wb.Workbook={Views:[{RTL:true}]};
-  [['الخلاصة',A(['الشهر','المداخيل','المصاريف','الفائدة','التراكمي'],mon)],
+  [['الخلاصة',A(['الشهر','مداخيل التحضيري','مداخيل دروس الدعم','إجمالي المداخيل','المصاريف','الفائدة','التراكمي'],mon)],
    ...PH.map((n,k)=>[n,A(['الاسم','المستوى','المواد','التخفيض %','تاريخ الدخول (للتحضيري)','حصص شهر الدخول','تاريخ التوقف','حصص شهر التوقف','الرسوم الشهرية',...M,'مجموع المدفوع','المستحق حتى اليوم','المتأخرات'],S.students.filter(s=>ph(s.level)==k).sort((a,b)=>S.levels.findIndex(l=>l.n==a.level)-S.levels.findIndex(l=>l.n==b.level)||ek(a)-ek(b)).map(stF))]),
    ['أجور الأساتذة',A(['الاسم','المادة','المستوى','النسبة',...M,'الإجمالي'],te)],
    ['الموظفون',A(['الاسم','الراتب الشهري'],sf)],
