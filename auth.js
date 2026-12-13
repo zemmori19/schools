@@ -30,25 +30,38 @@ class AuthService {
     };
   }
 
+  // جلب IP مع مهلة قصيرة حتى لا يتجمّد الدخول إذا كان الخدمة محجوبة
   async getUserIP() {
+    if (this._ip) return this._ip;
     try {
-      const response = await fetch('https://api.ipify.org?format=json');
-      return (await response.json()).ip;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2500);
+      const response = await fetch('https://api.ipify.org?format=json', { signal: ctrl.signal });
+      clearTimeout(timer);
+      this._ip = (await response.json()).ip || 'unknown';
     } catch (error) {
-      return 'unknown';
+      this._ip = 'unknown';
     }
+    return this._ip;
   }
 
   async callRateLimit(ip, email, action) {
-    const response = await fetch(`${SUPABASE_URL}/functions/v1/rate-limit`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
-      },
-      body: JSON.stringify({ ip, email, action })
-    });
-    return await response.json();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/rate-limit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+        },
+        body: JSON.stringify({ ip, email, action }),
+        signal: ctrl.signal
+      });
+      return await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async checkRateLimit(ip, email) {

@@ -44,6 +44,12 @@
   <script src="auth.js"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
+      if (typeof authService === 'undefined' || typeof supabase === 'undefined') {
+        const a = document.getElementById('errorAlert');
+        a.textContent = 'تعذّر تحميل مكتبة Supabase. تحقق من الاتصال أو أوقف مانع الإعلانات ثم أعد تحميل الصفحة.';
+        a.style.display = 'block';
+        return;
+      }
       if (!validateConfig()) { alert('يرجى تحديث إعدادات التهيئة أولاً'); return; }
       securityService.setCSRFToken();
       document.getElementById('loginForm').addEventListener('submit', async (e) => {
@@ -51,13 +57,18 @@
         const email = document.getElementById('email').value.trim();
         const password = document.getElementById('password').value;
         const errorAlert = document.getElementById('errorAlert');
+        const btn = e.target.querySelector('button[type=submit]');
+        btn.disabled = true;
+        btn.textContent = 'جارٍ تسجيل الدخول...';
         try {
           errorAlert.style.display = 'none';
           const result = await authService.signIn(email, password);
           window.location.href = result.requires2FA ? 'verify-2fa.html' : APP_CONFIG.dashboardPage;
         } catch (error) {
-          errorAlert.textContent = error.message;
+          errorAlert.textContent = error.message || 'حدث خطأ غير متوقع';
           errorAlert.style.display = 'block';
+          btn.disabled = false;
+          btn.textContent = 'دخول';
         }
       });
     });
