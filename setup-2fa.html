@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+    style-src 'self' 'unsafe-inline';
+    img-src 'self' data:;
+    connect-src 'self' https://*.supabase.co https://api.ipify.org;
+  ">
+  <title>إعداد التحقق بخطوتين - مدرسة النور الخاصة</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <style>
+    .qr { display:block; margin:1rem auto; width:200px; height:200px; }
+    .secret { direction:ltr; text-align:center; font-family:monospace; word-break:break-all; background:var(--background); padding:0.5rem; border-radius:var(--radius); }
+    .btn-danger { background:var(--danger); color:#fff; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card" style="max-width: 480px; margin: 3rem auto;">
+      <div class="auth-header">
+        <div class="logo">🛡️</div>
+        <h1>التحقق بخطوتين</h1>
+        <p id="statusText">جارٍ التحميل...</p>
+      </div>
+      <div id="errorAlert" class="alert alert-danger" style="display: none;"></div>
+      <div id="successAlert" class="alert alert-success" style="display: none;"></div>
+
+      <div id="offView" style="display:none;">
+        <button id="startBtn" class="btn btn-primary btn-block">تفعيل التحقق بخطوتين</button>
+      </div>
+
+      <div id="enrollView" style="display:none;">
+        <p>1. افتح تطبيق المصادقة (Google Authenticator أو Microsoft Authenticator) وامسح الرمز:</p>
+        <img id="qrImg" class="qr" alt="رمز QR لتفعيل المصادقة">
+        <p>أو أدخل هذا المفتاح يدوياً:</p>
+        <p id="secretText" class="secret"></p>
+        <form id="confirmForm" class="mt-4">
+          <div class="form-group">
+            <label for="code">2. أدخل الرمز الظاهر في التطبيق:</label>
+            <input type="text" id="code" class="form-control" required inputmode="numeric"
+                   pattern="[0-9]{6}" maxlength="6" placeholder="000000"
+                   style="text-align:center; letter-spacing:0.5rem; font-size:1.4rem;">
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">تأكيد وتفعيل</button>
+        </form>
+      </div>
+
+      <div id="onView" style="display:none;">
+        <button id="disableBtn" class="btn btn-danger btn-block">تعطيل التحقق بخطوتين</button>
+      </div>
+
+      <div class="text-center mt-4">
+        <p><a href="dashboard.html" class="link">العودة للوحة التحكم</a></p>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../js/config.js"></script>
+  <script src="../js/security.js"></script>
+  <script src="../js/auth.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      if (!validateConfig()) return;
+      const session = await authService.checkSession();
+      if (!session) return;
+      if (await authService.needsMFA()) { window.location.href = 'verify-2fa.html'; return; }
+
+      const $ = (id) => document.getElementById(id);
+      const err = (m) => { $('errorAlert').textContent = m; $('errorAlert').style.display = 'block'; };
+      let pendingFactor = null;
+      let activeFactor = null;
+
+      async function refresh() {
+        $('errorAlert').style.display = 'none';
+        const s = await authService.getMFAStatus();
+        activeFactor = s.factorId;
+        $('offView').style.display = s.enabled ? 'none' : 'block';
+        $('onView').style.display = s.enabled ? 'block' : 'none';
+        $('enrollView').style.display = 'none';
+        $('statusText').textContent = s.enabled ? 'التحقق بخطوتين مفعّل على حسابك ✓' : 'غير مفعّل حالياً';
+      }
+
+      $('startBtn').addEventListener('click', async () => {
+        try {
+          const r = await authService.enrollMFA();
+          pendingFactor = r.factorId;
+          $('qrImg').src = r.qr;
+          $('secretText').textContent = r.secret;
+          $('offView').style.display = 'none';
+          $('enrollView').style.display = 'block';
+        } catch (e) { err('تعذّر بدء التفعيل: ' + e.message); }
+      });
+
+      $('confirmForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await authService.confirmEnrollMFA(pendingFactor, $('code').value.trim());
+          $('successAlert').textContent = 'تم تفعيل التحقق بخطوتين.';
+          $('successAlert').style.display = 'block';
+          await refresh();
+        } catch (e2) { err(e2.message); }
+      });
+
+      $('disableBtn').addEventListener('click', async () => {
+        if (!confirm('هل تريد تعطيل التحقق بخطوتين؟')) return;
+        try {
+          await authService.disableMFA(activeFactor);
+          $('successAlert').textContent = 'تم تعطيل التحقق بخطوتين.';
+          $('successAlert').style.display = 'block';
+          await refresh();
+        } catch (e3) { err(e3.message); }
+      });
+
+      await refresh();
+    });
+  </script>
+</body>
+</html>
