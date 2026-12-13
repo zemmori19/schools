@@ -10,7 +10,7 @@ const APP_BASE = window.location.pathname.replace(/\/[^\/]*$/, '');
 
 const APP_CONFIG = {
   name: 'مدرسة النور الخاصة',
-  version: '2026-12-13.1',
+  version: '2026-12-14.1',
   loginPage: APP_BASE + '/login.html',
   dashboardPage: APP_BASE + '/dashboard.html',
   resetPasswordPage: APP_BASE + '/reset-password.html'
@@ -23,7 +23,9 @@ const SECURITY_CONFIG = {
   csrfTokenName: 'csrf_token'
 };
 
-const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// ملاحظة: مكتبة Supabase من CDN تعرّف متغيراً عاماً باسم supabase، لذلك نستعمل var
+// (وليس const) حتى لا يحدث خطأ "Identifier 'supabase' has already been declared".
+var supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 function validateConfig() {
   if (SUPABASE_URL.includes('YOUR_PROJECT') || SUPABASE_ANON_KEY.includes('YOUR_ANON_KEY')) {
