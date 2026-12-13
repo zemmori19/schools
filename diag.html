@@ -25,6 +25,9 @@
   <button id="go">جرّب الدخول</button>
   <div id="res"></div>
 
+  <button id="go2" style="background:#7c3aed">اختبار الكود الحقيقي (authService.signIn) خطوة بخطوة</button>
+  <div id="res2" class="row" style="direction:ltr;text-align:left;white-space:pre-wrap;font-size:0.85rem;display:none"></div>
+
   <h1>إصلاح الكاش القديم</h1>
   <button class="red" id="fix">إلغاء Service Worker ومسح الكاش</button>
 
@@ -83,6 +86,25 @@
         add('5) دالة rate-limit: الحالة ' + r.status + ' ' + (await r.text()).slice(0, 120), r.ok ? 'ok' : 'bad');
       } catch (e) { add('5) دالة rate-limit: فشل (' + e.name + ')', 'bad'); }
 
+      // 5b) نسخة login.html المنشورة وما في الكاش
+      try {
+        const r = await fetch('login.html?v=' + Date.now(), { cache: 'no-store' });
+        const txt = await r.text();
+        add('5b) login.html المنشورة: ' + (txt.includes('version 3') ? 'النسخة الجديدة (version 3) ✓' : 'نسخة قديمة ✗ — لم يُرفع الملف الجديد أو النشر لم يكتمل'),
+          txt.includes('version 3') ? 'ok' : 'bad');
+      } catch (e) { add('5b) login.html: فشل التحميل', 'bad'); }
+      try {
+        const names = await caches.keys();
+        let info = 'الكاش: ' + (names.length ? names.join(', ') : 'فارغ');
+        for (const n of names) {
+          const c = await caches.open(n);
+          const keys = await c.keys();
+          const hit = keys.filter((k) => /login|auth|config|security|dashboard/.test(k.url)).map((k) => k.url.split('/').pop());
+          info += ' | ' + n + ': ' + keys.length + ' ملف' + (hit.length ? ' منها ' + hit.join(',') : '');
+        }
+        add('5c) ' + info, names.length ? 'wait' : 'ok');
+      } catch (e) { add('5c) الكاش: ' + e.message, 'ok'); }
+
       // 6) هل الملفات الأخرى تُحمَّل كما يجب
       for (const f of ['config.js', 'security.js', 'auth.js']) {
         try {
@@ -118,6 +140,40 @@
           await client.auth.signOut();
         }
       } catch (e) { res.innerHTML = ''; line('خطأ: ' + e.name + ' ' + e.message, 'bad'); }
+    });
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        if (document.querySelector('script[data-d="' + src + '"]')) return resolve();
+        const el = document.createElement('script');
+        el.src = src + '?v=' + Date.now();
+        el.dataset.d = src;
+        el.onload = resolve;
+        el.onerror = () => reject(new Error('تعذّر تحميل ' + src));
+        document.head.appendChild(el);
+      });
+    }
+    document.getElementById('go2').addEventListener('click', async () => {
+      const box = document.getElementById('res2');
+      box.style.display = 'block';
+      box.textContent = '';
+      const t0 = Date.now();
+      const log = (m) => { box.textContent += '[' + ((Date.now() - t0) / 1000).toFixed(1) + 's] ' + m + '\n'; };
+      try {
+        await loadScript('config.js'); await loadScript('security.js'); await loadScript('auth.js');
+        log('الملفات حُمّلت');
+        ['getUserIP', 'checkRateLimit', 'recordFailedAttempt', 'loadUserRole', 'logSecurityEvent', 'needsMFA'].forEach((n) => {
+          const orig = authService[n].bind(authService);
+          authService[n] = async (...a) => {
+            log(n + ' ...');
+            try { const r = await orig(...a); log(n + ' ok'); return r; }
+            catch (err) { log(n + ' FAIL: ' + err.message); throw err; }
+          };
+        });
+        const res = await authService.signIn(document.getElementById('em').value.trim(), document.getElementById('pw').value);
+        log('النتيجة: ' + JSON.stringify({ success: !!res.success, requires2FA: !!res.requires2FA }));
+        await supabase.auth.signOut();
+      } catch (e) { log('خطأ: ' + e.message); }
     });
 
     document.getElementById('fix').addEventListener('click', async () => {
