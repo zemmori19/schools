@@ -36,8 +36,21 @@
         <p class="mb-2"><a href="reset-password-request.html" class="link">نسيت كلمة السر؟</a></p>
         <p>ليس لديك حساب؟ <a href="register.html" class="link">إنشاء حساب جديد</a></p>
       </div>
+      <div id="dbg" style="margin-top:1rem;font-size:0.8rem;color:#374151;background:#f3f4f6;border-radius:8px;padding:8px;direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-word;min-height:2rem;"></div>
     </div>
   </div>
+  <script>
+    // ===== وضع التشخيص (مؤقت): يعرض كل خطوة على الشاشة =====
+    (function () {
+      const t0 = Date.now();
+      window.dbg = function (m) {
+        const d = document.getElementById('dbg');
+        if (d) d.textContent += '[' + ((Date.now() - t0) / 1000).toFixed(1) + 's] ' + m + '\n';
+      };
+      window.addEventListener('error', (e) => dbg('JS ERROR: ' + e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+      window.addEventListener('unhandledrejection', (e) => dbg('PROMISE ERROR: ' + (e.reason && e.reason.message || e.reason)));
+    })();
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
   <script src="security.js"></script>
@@ -52,6 +65,22 @@
       }
       if (!validateConfig()) { alert('يرجى تحديث إعدادات التهيئة أولاً'); return; }
       securityService.setCSRFToken();
+      dbg('page ready, version 3');
+      ['getUserIP', 'checkRateLimit', 'recordFailedAttempt', 'loadUserRole', 'logSecurityEvent', 'needsMFA'].forEach((n) => {
+        const orig = authService[n].bind(authService);
+        authService[n] = async (...a) => {
+          dbg(n + ' ...');
+          try { const r = await orig(...a); dbg(n + ' ok'); return r; }
+          catch (err) { dbg(n + ' FAIL: ' + err.message); throw err; }
+        };
+      });
+      const origSign = supabase.auth.signInWithPassword.bind(supabase.auth);
+      supabase.auth.signInWithPassword = async (c) => {
+        dbg('signInWithPassword ...');
+        const r = await origSign(c);
+        dbg('signInWithPassword -> ' + (r.error ? 'ERROR ' + r.error.message : 'OK'));
+        return r;
+      };
       document.getElementById('loginForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const email = document.getElementById('email').value.trim();
@@ -63,6 +92,7 @@
         try {
           errorAlert.style.display = 'none';
           const result = await authService.signIn(email, password);
+          dbg('redirecting...');
           window.location.href = result.requires2FA ? 'verify-2fa.html' : APP_CONFIG.dashboardPage;
         } catch (error) {
           errorAlert.textContent = error.message || 'حدث خطأ غير متوقع';
