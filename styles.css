@@ -1,0 +1,52 @@
+/* ============================================
+   ملف التنسيقات - مدرسة النور الخاصة
+   ============================================ */
+:root {
+  --primary: #2563eb; --primary-dark: #1e40af; --secondary: #10b981;
+  --danger: #ef4444; --warning: #f59e0b; --text: #1f2937; --text-light: #6b7280;
+  --background: #f9fafb; --card: #ffffff; --border: #e5e7eb;
+  --shadow: 0 1px 3px 0 rgba(0,0,0,0.1); --shadow-lg: 0 10px 15px -3px rgba(0,0,0,0.1);
+  --radius: 0.5rem; --radius-lg: 0.75rem;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: var(--text); line-height: 1.6; min-height: 100vh; direction: rtl;
+}
+.container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+.card { background: var(--card); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 2rem; margin-bottom: 1.5rem; transition: all 0.3s ease; }
+.card:hover { box-shadow: var(--shadow-lg); }
+.form-group { margin-bottom: 1.5rem; }
+.form-group label { display: block; margin-bottom: 0.5rem; font-weight: 600; color: var(--text); }
+.form-control { width: 100%; padding: 0.75rem 1rem; border: 2px solid var(--border); border-radius: var(--radius); font-size: 1rem; transition: all 0.3s ease; background: white; }
+.form-control:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }
+.btn { display: inline-block; padding: 0.75rem 1.5rem; border: none; border-radius: var(--radius); font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.3s ease; text-align: center; text-decoration: none; }
+.btn-primary { background: var(--primary); color: white; }
+.btn-primary:hover { background: var(--primary-dark); transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+.btn-block { width: 100%; }
+.password-strength { height: 6px; background-color: var(--border); border-radius: 3px; margin: 10px 0; overflow: hidden; }
+.strength-fill { height: 100%; width: 0%; transition: all 0.3s ease; }
+.strength-fill.weak { width: 33%; background-color: var(--danger); }
+.strength-fill.medium { width: 66%; background-color: var(--warning); }
+.strength-fill.strong { width: 100%; background-color: var(--secondary); }
+.password-requirements { font-size: 0.85rem; color: var(--text-light); }
+.requirement { margin: 4px 0; transition: color 0.3s ease; }
+.requirement.valid { color: var(--secondary); font-weight: 600; }
+.auth-header { text-align: center; margin-bottom: 2rem; }
+.auth-header .logo { width: 80px; height: 80px; margin: 0 auto 1rem; background: linear-gradient(135deg, var(--primary), var(--secondary)); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 2.5rem; color: white; box-shadow: var(--shadow-lg); }
+.auth-header h1 { font-size: 1.5rem; margin-bottom: 0.5rem; color: var(--text); }
+.auth-header p { color: var(--text-light); font-size: 0.9rem; }
+.text-center { text-align: center; }
+.mt-4 { margin-top: 1rem; }
+.mb-2 { margin-bottom: 0.5rem; }
+.link { color: var(--primary); text-decoration: none; font-weight: 600; transition: color 0.3s ease; }
+.link:hover { color: var(--primary-dark); text-decoration: underline; }
+.alert { padding: 1rem 1.5rem; border-radius: var(--radius); margin-bottom: 1rem; font-weight: 500; }
+.alert-danger { background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5; }
+.alert-success { background: #dcfce7; color: #16a34a; border: 1px solid #86efac; }
+.alert-info { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+@media (max-width: 768px) {
+  .card { padding: 1.5rem; margin: 1rem; }
+  .auth-header .logo { width: 60px; height: 60px; font-size: 2rem; }
+}

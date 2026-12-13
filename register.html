@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+    style-src 'self' 'unsafe-inline';
+    connect-src 'self' https://*.supabase.co https://api.ipify.org;
+  ">
+  <title>إنشاء حساب - مدرسة النور الخاصة</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="container">
+    <div class="card" style="max-width: 450px; margin: 3rem auto;">
+      <div class="auth-header">
+        <div class="logo">🎓</div>
+        <h1>إنشاء حساب جديد</h1>
+        <p>مدرسة النور الخاصة</p>
+      </div>
+      <div id="errorAlert" class="alert alert-danger" style="display: none;"></div>
+      <div id="successAlert" class="alert alert-success" style="display: none;"></div>
+      <form id="registerForm">
+        <div class="form-group">
+          <label for="email">البريد الإلكتروني:</label>
+          <input type="email" id="email" class="form-control" required placeholder="example@school.com" autocomplete="email">
+        </div>
+        <div class="form-group">
+          <label for="password">كلمة السر:</label>
+          <input type="password" id="password" class="form-control" required placeholder="••••••••" autocomplete="new-password">
+          <div class="password-strength"><div class="strength-fill" id="strengthFill"></div></div>
+          <div class="password-requirements">
+            <p class="requirement" id="req-length">✗ 8 أحرف على الأقل</p>
+            <p class="requirement" id="req-uppercase">✗ حرف كبير واحد على الأقل</p>
+            <p class="requirement" id="req-lowercase">✗ حرف صغير واحد على الأقل</p>
+            <p class="requirement" id="req-number">✗ رقم واحد على الأقل</p>
+            <p class="requirement" id="req-special">✗ رمز خاص واحد على الأقل (@$!%*?&)</p>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="confirmPassword">تأكيد كلمة السر:</label>
+          <input type="password" id="confirmPassword" class="form-control" required placeholder="••••••••" autocomplete="new-password">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">إنشاء حساب</button>
+      </form>
+      <div class="text-center mt-4">
+        <p>لديك حساب بالفعل؟ <a href="login.html" class="link">تسجيل الدخول</a></p>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="security.js"></script>
+  <script src="auth.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      if (!validateConfig()) { alert('يرجى تحديث إعدادات التهيئة أولاً'); return; }
+      securityService.setCSRFToken();
+
+      const rules = {
+        length: /.{8,}/, uppercase: /[A-Z]/, lowercase: /[a-z]/,
+        number: /[0-9]/, special: /[@$!%*?&]/
+      };
+
+      document.getElementById('password').addEventListener('input', (e) => {
+        const password = e.target.value;
+        const v = authService.validatePassword(password);
+        const fill = document.getElementById('strengthFill');
+        fill.className = 'strength-fill' + (v.strength === 0 ? '' : v.strength <= 2 ? ' weak' : v.strength <= 4 ? ' medium' : ' strong');
+        for (const [name, regex] of Object.entries(rules)) {
+          const el = document.getElementById('req-' + name);
+          const ok = regex.test(password);
+          el.classList.toggle('valid', ok);
+          el.textContent = (ok ? '✓' : '✗') + el.textContent.slice(1);
+        }
+      });
+
+      document.getElementById('registerForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = document.getElementById('email').value.trim();
+        const password = document.getElementById('password').value;
+        const errorAlert = document.getElementById('errorAlert');
+        const successAlert = document.getElementById('successAlert');
+        errorAlert.style.display = 'none';
+        successAlert.style.display = 'none';
+        if (password !== document.getElementById('confirmPassword').value) {
+          errorAlert.textContent = 'كلمتا السر غير متطابقتين';
+          errorAlert.style.display = 'block';
+          return;
+        }
+        try {
+          await authService.signUp(email, password);
+          successAlert.textContent = 'تم إنشاء الحساب بنجاح! يرجى التحقق من بريدك الإلكتروني.';
+          successAlert.style.display = 'block';
+          setTimeout(() => { window.location.href = 'login.html'; }, 3000);
+        } catch (error) {
+          errorAlert.textContent = error.message;
+          errorAlert.style.display = 'block';
+        }
+      });
+    });
+  </script>
+</body>
+</html>
