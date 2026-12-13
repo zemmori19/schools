@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+    style-src 'self' 'unsafe-inline';
+    connect-src 'self' https://*.supabase.co https://api.ipify.org;
+  ">
+  <title>لوحة التحكم - مدرسة النور الخاصة</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <style>
+    .topbar { display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; }
+    .btn-outline { background:transparent; color:var(--danger); border:2px solid var(--danger); }
+    .btn-outline:hover { background:var(--danger); color:#fff; }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:0.9rem; }
+    th, td { padding:0.6rem 0.8rem; border-bottom:1px solid var(--border); text-align:right; white-space:nowrap; }
+    th { background:var(--background); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="topbar">
+        <div>
+          <h1>مرحباً 👋</h1>
+          <p id="userInfo" style="color:var(--text-light)"></p>
+        </div>
+        <div>
+          <a href="setup-2fa.html" class="btn btn-primary" style="text-decoration:none;">التحقق بخطوتين</a>
+          <button id="logoutBtn" class="btn btn-outline">تسجيل الخروج</button>
+        </div>
+      </div>
+    </div>
+    <div id="mfaHint" class="alert alert-info" style="display:none;">
+      بصفتك مديراً، فعّل التحقق بخطوتين لحماية حسابك من <a href="setup-2fa.html" class="link">هنا</a>.
+    </div>
+    <div id="noRole" class="alert alert-info" style="display:none;">
+      لم يُعيَّن لحسابك دور بعد. تواصل مع مدير المدرسة لتفعيل صلاحياتك.
+    </div>
+    <div id="adminSection" class="card" style="display:none;">
+      <h2 style="margin-bottom:1rem;">آخر الأحداث الأمنية</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>الوقت</th><th>الحدث</th><th>عنوان IP</th></tr></thead>
+          <tbody id="logsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../js/config.js"></script>
+  <script src="../js/security.js"></script>
+  <script src="../js/auth.js"></script>
+  <script>
+    const ROLE_LABELS = { admin: 'مدير', teacher: 'معلم', student: 'تلميذ', guardian: 'ولي أمر' };
+
+    document.addEventListener('DOMContentLoaded', async () => {
+      if (!validateConfig()) return;
+      const session = await authService.checkSession();
+      if (!session) return;
+
+      const role = authService.getCurrentRole();
+
+      // المستخدم الذي فعّل MFA يجب أن يكمل خطوة التحقق أولاً
+      if (await authService.needsMFA()) { window.location.href = 'verify-2fa.html'; return; }
+
+      document.getElementById('userInfo').textContent =
+        session.user.email + (role ? ' — ' + (ROLE_LABELS[role] || role) : '');
+      document.getElementById('logoutBtn').addEventListener('click', () => authService.signOut());
+
+      if (!role) { document.getElementById('noRole').style.display = 'block'; return; }
+
+      if (role === 'admin') {
+        const mfa = await authService.getMFAStatus();
+        if (!mfa.enabled) document.getElementById('mfaHint').style.display = 'block';
+        document.getElementById('adminSection').style.display = 'block';
+        const { data, error } = await supabase
+          .from('security_logs')
+          .select('created_at, action, ip_address')
+          .order('created_at', { ascending: false })
+          .limit(20);
+        const body = document.getElementById('logsBody');
+        if (error || !data) return;
+        data.forEach((row) => {
+          const tr = document.createElement('tr');
+          [new Date(row.created_at).toLocaleString('ar-DZ'), row.action, row.ip_address || '-']
+            .forEach((text) => {
+              const td = document.createElement('td');
+              td.textContent = text;
+              tr.appendChild(td);
+            });
+          body.appendChild(tr);
+        });
+      }
+    });
+  </script>
+</body>
+</html>

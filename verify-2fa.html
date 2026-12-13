@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+    style-src 'self' 'unsafe-inline';
+    img-src 'self' data:;
+    connect-src 'self' https://*.supabase.co https://api.ipify.org;
+  ">
+  <title>التحقق بخطوتين - مدرسة النور الخاصة</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="container">
+    <div class="card" style="max-width: 450px; margin: 3rem auto;">
+      <div class="auth-header">
+        <div class="logo">🔐</div>
+        <h1>التحقق بخطوتين</h1>
+        <p>أدخل الرمز المكوّن من 6 أرقام من تطبيق المصادقة</p>
+      </div>
+      <div id="errorAlert" class="alert alert-danger" style="display: none;"></div>
+      <form id="twoFaForm">
+        <div class="form-group">
+          <label for="code">رمز التحقق:</label>
+          <input type="text" id="code" class="form-control" required inputmode="numeric"
+                 pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"
+                 style="text-align:center; letter-spacing:0.5rem; font-size:1.4rem;">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">تحقق</button>
+      </form>
+      <div class="text-center mt-4">
+        <p><a href="#" id="cancelLink" class="link">إلغاء وتسجيل الخروج</a></p>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../js/config.js"></script>
+  <script src="../js/security.js"></script>
+  <script src="../js/auth.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      if (!validateConfig()) return;
+      const session = await authService.checkSession();
+      if (!session) return;
+      if (!(await authService.needsMFA())) { window.location.href = APP_CONFIG.dashboardPage; return; }
+
+      document.getElementById('cancelLink').addEventListener('click', (e) => {
+        e.preventDefault();
+        authService.signOut();
+      });
+
+      document.getElementById('twoFaForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errorAlert = document.getElementById('errorAlert');
+        errorAlert.style.display = 'none';
+        try {
+          await authService.verifyMFA(document.getElementById('code').value.trim());
+          window.location.href = APP_CONFIG.dashboardPage;
+        } catch (error) {
+          errorAlert.textContent = error.message;
+          errorAlert.style.display = 'block';
+        }
+      });
+    });
+  </script>
+</body>
+</html>
