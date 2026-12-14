@@ -55,6 +55,7 @@ nav span{display:block;font-size:20px}
 <button data-t="set" onclick="go('set')"><span>⚙️</span>الإعدادات</button>
 </nav>
 <div id="modal"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="config.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -77,11 +78,23 @@ const save=()=>{pending=true;clearTimeout(timer);timer=setTimeout(async()=>{cach
 // ---- Supabase (مزامنة وتعدد المستخدمين) ----
 const CF=window.CFG||{},CLOUD=!!(CF.url&&CF.key&&!/PASTE|xxxx/.test(CF.url+CF.key));
 let cl={ready:false,sess:null,school:null,ver:0,err:"",busy:false,e:""},pt;
-try{cl.sess=JSON.parse(localStorage.getItem("sbSess")||"null")}catch(e){}
+try{localStorage.removeItem("sbSess")}catch(e){}
 const norm=d=>{const b=def();return d&&Object.keys(d).length?Object.assign(b,d):b};
 function toast(t){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),4500)}
+async function syncSess(){
+ if(!window.supabase||!supabase.auth)return;
+ const {data}=await supabase.auth.getSession();const s=data&&data.session;
+ cl.sess=s?{access_token:s.access_token,refresh_token:s.refresh_token,expires_at:s.expires_at,email:s.user.email,uid:s.user.id}:null}
+async function initAuth(){
+ if(!CLOUD)return;
+ if(!window.supabase||!supabase.auth){cl.err="تعذّر تحميل مكتبة تسجيل الدخول. تحقق من الإنترنت ثم أعد تحميل الصفحة.";render();return}
+ await syncSess();
+ if(!cl.sess){location.replace("login.html");return}
+ const {data}=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+ if(data&&data.nextLevel==="aal2"&&data.currentLevel!=="aal2"){location.replace("verify-2fa.html");return}
+ cloudLoad()}
 async function sb(path,o={},auth=true){
- if(auth&&cl.sess&&cl.sess.expires_at-60<Date.now()/1000)await refreshTok();
+ if(auth)await syncSess();
  const r=await fetch(CF.url+path,{...o,headers:{apikey:CF.key,...(auth&&cl.sess?{Authorization:"Bearer "+cl.sess.access_token}:{}),"Content-Type":"application/json",...(o.headers||{})}});
  const t=await r.text();let j=null;try{j=t?JSON.parse(t):null}catch(e){}
  if(!r.ok)throw Object.assign(new Error((j&&(j.msg||j.message||j.error_description||j.error))||("HTTP "+r.status)),{status:r.status});
@@ -98,7 +111,7 @@ async function cloudLoad(){cl.err="";cl.ready=false;render();
  try{const r=await sb("/rest/v1/schools?select=id,name,data,version,owner&order=created_at.asc&limit=1");
   if(r.length){cl.school={id:r[0].id,owner:r[0].owner};cl.ver=r[0].version;S=norm(r[0].data);cache();startPoll()}else cl.school=null;
   cl.ready=true;render();route()}
- catch(x){cl.ready=false;cl.err=x.message;if(x.status==401){cl.sess=null;localStorage.removeItem("sbSess")}render()}}
+ catch(x){cl.ready=false;cl.err=x.message;if(x.status==401){cl.sess=null;location.replace("login.html");return}render()}}
 async function mkSchool(){cl.err="";try{const r=await sb("/rest/v1/schools",{method:"POST",headers:{Prefer:"return=representation"},body:JSON.stringify({name:S.name,data:S})});
  cl.school={id:r[0].id,owner:r[0].owner};cl.ver=r[0].version;startPoll();render()}catch(x){cl.err=x.message;render()}}
 async function push(){if(!CLOUD||!cl.ready||!cl.school)return;
@@ -115,12 +128,13 @@ function impData(o){if(o&&typeof o.json=="string")try{o=JSON.parse(o.json)}catch
  if(!o||!Array.isArray(o.students))return toast("هذا الملف لا يحتوي بيانات التطبيق");
  form("استيراد البيانات",`<p>سيتم <b>استبدال</b> بيانات التطبيق الحالية بما يلي: <b>${o.students.length}</b> تلميذ، <b>${(o.teachers||[]).length}</b> أستاذ، <b>${(o.staff||[]).length}</b> موظف.</p>`,()=>{S=norm(o);cache();toast("تم الاستيراد")})}
 function expJson(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:"application/json"}));a.download="school-backup-"+today()+".json";a.click()}
-const VER="2026-12-12.2";
+const VER="2026-12-14.1";
 function hardRefresh(){const done=()=>location.reload();(navigator.serviceWorker?navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))):Promise.resolve()).then(()=>window.caches?caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k)))):0).then(done,done)}
-function logout(){clearInterval(pt);cl={ready:false,sess:null,school:null,ver:0,err:"",busy:false,e:""};localStorage.removeItem("sbSess");localStorage.removeItem(K);S=def();render()}
+function logout(){clearInterval(pt);cl={ready:false,sess:null,school:null,ver:0,err:"",busy:false,e:""};localStorage.removeItem("sbSess");localStorage.removeItem(K);S=def();
+ Promise.resolve(window.supabase&&supabase.auth?supabase.auth.signOut():0).catch(()=>{}).then(()=>location.replace("login.html"))}
 function gated(){if(!CLOUD||(cl.sess&&cl.ready&&cl.school)){document.body.classList.remove("gate");return false}
  document.body.classList.add("gate");const a=$("app");
- if(!cl.sess)a.innerHTML=`<div class="auth card"><h2>${esc(S.name)}</h2><div class="k">سجّل الدخول لمزامنة البيانات بين الأجهزة</div><label>البريد الإلكتروني</label><input id="au_e" type="email" autocomplete="username" value="${esc(cl.e)}"><label>كلمة السر (6 أحرف على الأقل)</label><input id="au_p" type="password" autocomplete="current-password"><div class="neg" style="margin-top:8px">${esc(cl.err)}</div><div class="row"><button class="pri" ${cl.busy?"disabled":""} onclick="authGo(0)">دخول</button><button ${cl.busy?"disabled":""} onclick="authGo(1)">إنشاء حساب</button></div><div class="k" style="margin-top:10px">الإصدار ${VER}</div></div>`;
+ if(!cl.sess)a.innerHTML=`<div class="auth card"><h2>${esc(S.name)}</h2><div class="k">${cl.err?esc(cl.err):"جارٍ التحقق من تسجيل الدخول…"}</div><div class="row"><a href="login.html" style="flex:1"><button class="pri" style="width:100%">صفحة تسجيل الدخول</button></a></div><div class="k" style="margin-top:10px">الإصدار ${VER}</div></div>`;
  else if(!cl.ready)a.innerHTML=`<div class="auth card">${cl.err?`<div class="neg">${esc(cl.err)}</div><div class="row"><button class="pri" onclick="cloudLoad()">إعادة المحاولة</button><button onclick="logout()">خروج</button></div>`:"جارٍ التحميل…"}</div>`;
  else a.innerHTML=`<div class="auth card"><h2>إنشاء المدرسة</h2><div class="k">لا توجد مدرسة مرتبطة بالحساب (${esc(cl.sess.email)}). إذا كنت مدعواً للمشاركة فاطلب من مالك التطبيق إضافة هذا البريد بالضبط ثم اضغط «تحديث». وإلا فأنشئ مدرستك الآن. إن كان لديك ملف بيانات (JSON) فاستورده أولاً ثم أنشئ المدرسة، فتُرفع البيانات المستوردة.</div><div class="neg">${esc(cl.err)}</div><div class="row"><button class="pri" onclick="mkSchool()">إنشاء مدرسة جديدة</button><button onclick="pickJson(impData)">استيراد ملف بيانات</button><button onclick="cloudLoad()">تحديث</button><button onclick="logout()">خروج</button></div></div>`;
  return true}
@@ -128,8 +142,8 @@ async function memLoad(){const e=$("mem");if(!e||!cl.school)return;try{const r=a
 async function memAdd(){const m=$("m_e").value.trim().toLowerCase();if(!/.+@.+\..+/.test(m))return toast("بريد غير صالح");try{await sb("/rest/v1/school_members",{method:"POST",body:JSON.stringify({school_id:cl.school.id,email:m})});$("m_e").value="";memLoad();toast("تمت الإضافة. يسجّل الشخص بهذا البريد فيرى البيانات.")}catch(x){toast(/duplicate|23505/.test(x.message)?"هذا البريد مضاف مسبقاً":x.message)}}
 async function memDel(m){try{await sb(`/rest/v1/school_members?school_id=eq.${cl.school.id}&email=eq.${encodeURIComponent(m)}`,{method:"DELETE"});memLoad()}catch(x){toast(x.message)}}
 function cloudBox(){if(!CLOUD||!cl.school)return"";setTimeout(memLoad,0);const own=cl.school.owner==cl.sess.uid;
- return `<h3>الحساب والمشاركة</h3><div class="card"><div>${esc(cl.sess.email)} <span class="k">${own?"(المالك)":"(مشارك)"}</span></div>${own?`<label>إضافة مستخدم (بريده الإلكتروني)</label><input id="m_e" type="email" placeholder="name@example.com"><div class="row"><button class="pri" onclick="memAdd()">إضافة</button></div>`:""}<h4>المشاركون</h4><div id="mem"></div><div class="row"><button onclick="logout()">تسجيل الخروج</button></div></div>`}
-if(CLOUD&&cl.sess)cloudLoad();
+ return `<h3>الحساب والمشاركة</h3><div class="card"><div>${esc(cl.sess.email)} <span class="k">${own?"(المالك)":"(مشارك)"}</span></div><div class="row" style="margin:8px 0"><a href="setup-2fa.html"><button>🛡️ التحقق بخطوتين</button></a><a href="dashboard.html"><button>📋 سجل الأمان</button></a></div>${own?`<label>إضافة مستخدم (بريده الإلكتروني)</label><input id="m_e" type="email" placeholder="name@example.com"><div class="row"><button class="pri" onclick="memAdd()">إضافة</button></div>`:""}<h4>المشاركون</h4><div id="mem"></div><div class="row"><button onclick="logout()">تسجيل الخروج</button></div></div>`}
+if(CLOUD)initAuth();
 
 
 // ---- الحسابات ----
