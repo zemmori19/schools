@@ -1,6 +1,6 @@
 // ============================================
 // لوحة التحكم المالي - مدرسة النور الخاصة
-// نموذج الرسوم مطابق لتطبيق المدرسة: لكل مادة بشكل منفصل، وبحسب الحصص من تاريخ الدخول
+// الرسوم لكل مادة على حدة وبحسب الحصص من تاريخ الدخول (مطابقة لتطبيق المدرسة)
 // ============================================
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
@@ -10,23 +10,39 @@ const todayStr = () => new Date().toISOString().slice(0, 10);
 const MONTHS = ['سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر', 'جانفي', 'فيفري', 'مارس', 'أفريل', 'ماي', 'جوان', 'جويلية', 'أوت'];
 // رقم شهر السنة الدراسية (سبتمبر = 1) من تاريخ
 const monthIdx = (dateStr) => ((Number(String(dateStr).slice(5, 7)) - 9 + 12) % 12) + 1;
+const debounce = (fn, wait = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), wait); }; };
+const LIBS = {
+  chart: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
+  qrgen: 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js',
+  jsqr: 'https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js'
+};
+const _libs = {};
+// تحميل المكتبات الثقيلة عند الحاجة فقط (أداء)
+const loadLib = (key) => _libs[key] || (_libs[key] = new Promise((resolve, reject) => {
+  const el = document.createElement('script');
+  el.src = LIBS[key]; el.onload = resolve;
+  el.onerror = () => { delete _libs[key]; reject(new Error('تعذّر تحميل مكتبة ' + key + '. تحقق من الإنترنت.')); };
+  document.head.appendChild(el);
+}));
+const EXPENSE_CATEGORIES = ['كهرباء وماء', 'إنترنت وهاتف', 'صيانة', 'مستلزمات مكتبية', 'مواصلات', 'تأمين', 'تسويق وإعلان', 'نظافة', 'أخرى'];
+const fillTpl = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
 class DashboardService {
   constructor() {
     this.userRole = null;
-    this.students = [];
-    this.payments = [];
-    this.expenses = [];
-    this.levels = [];
-    this.subjects = [];
-    this.stuSubjects = [];
-    this.payees = [];
-    this.wagePays = [];
-    this.settings = { sessions_per_month: 4, due_month: 1, school_year_start: 2026 };
+    this.students = []; this.payments = []; this.expenses = [];
+    this.levels = []; this.subjects = []; this.stuSubjects = [];
+    this.payees = []; this.wagePays = [];
+    this.settings = { sessions_per_month: 4, due_month: 1, school_year_start: 2026, rent: 0, rent_history: [], calc_basis: 'due',
+      school_name: 'مدرسة النور الخاصة', msg_absence: '', msg_dues: '' };
     this.section = 'home';
-    this._pay = new Map();
-    this._subs = new Map();
-    this._spay = new Map();
+    this._pay = new Map(); this._subs = new Map(); this._spay = new Map();
+    this._cacheAt = 0;
+    this.expMonth = 'all';
+    this.limits = { payments: 100, expenses: 100 };
+    this._charts = [];
+    this.scan = { on: false, stream: null, last: '', lastT: 0 };
+    this.filterRowsD = debounce((q) => this.filterRows(q), 200);
   }
 
   can(action) {
@@ -36,16 +52,16 @@ class DashboardService {
     return !!r;
   }
 
+  invalidate() { this._cacheAt = 0; }
+
   async init() {
     try {
       const session = await authService.checkSession();
       if (!session) return;
       if (await authService.needsMFA()) { window.location.href = 'verify-2fa.html'; return; }
-
       this.userRole = authService.getCurrentRole();
       this.userId = session.user.id;
       this.renderUserInfo(session.user);
-
       if (!this.userRole) {
         document.getElementById('dashboardContent').innerHTML =
           '<div class="alert alert-info">لم يُعيَّن لحسابك دور بعد. تواصل مع المدير.</div>';
@@ -53,6 +69,7 @@ class DashboardService {
       }
       this.renderSidebar();
       await this.switchSection('home');
+      if (location.hash.startsWith('#att-')) this.handleScanHash(location.hash.slice(5));
     } catch (error) {
       console.error('Dashboard init error:', error);
       this.showError('حدث خطأ في تحميل لوحة التحكم: ' + error.message);
@@ -65,8 +82,7 @@ class DashboardService {
   }
 
   renderUserInfo(user) {
-    const n = document.getElementById('userName');
-    const r = document.getElementById('userRole');
+    const n = document.getElementById('userName'), r = document.getElementById('userRole');
     if (n) n.textContent = user.email.split('@')[0];
     if (r) r.textContent = ({ admin: 'المدير', accountant: 'المحاسب', staff: 'موظف' })[this.userRole] || 'مستخدم';
   }
@@ -78,6 +94,7 @@ class DashboardService {
       { section: 'payments', label: 'الدفعات', icon: '💰' },
       { section: 'debts', label: 'المتأخرات', icon: '📋' },
       { section: 'attendance', label: 'الحضور', icon: '📊' },
+      { section: 'qr', label: 'بطاقات QR', icon: '🔳' },
       { section: 'expenses', label: 'المصاريف', icon: '💸' },
       ...(this.can('write') ? [{ section: 'wages', label: 'الأجور', icon: '👩‍🏫' }] : []),
       { section: 'notifications', label: 'واتساب', icon: '📱' },
@@ -90,14 +107,13 @@ class DashboardService {
     const nav = document.getElementById('sidebarNav');
     if (!nav) return;
     nav.innerHTML = this.getMenuItemsByRole().map((i) =>
-      `<a href="#${i.section}" class="sidebar-link" data-section="${i.section}"><span class="icon">${i.icon}</span><span>${i.label}</span></a>`
-    ).join('');
+      `<a href="#${i.section}" class="sidebar-link" data-section="${i.section}"><span class="icon">${i.icon}</span><span>${i.label}</span></a>`).join('');
     nav.querySelectorAll('.sidebar-link').forEach((link) => {
       link.addEventListener('click', (e) => { e.preventDefault(); this.switchSection(link.dataset.section); });
     });
   }
 
-  // ---------- جلب البيانات (مع تجاوز حد 1000 صف) ----------
+  // ---------- جلب البيانات (مع تخزين مؤقت 60 ثانية وتجاوز حد 1000 صف) ----------
   async fetchAll(table, orderCol, asc = false) {
     let out = [];
     for (let from = 0; ; from += 1000) {
@@ -109,25 +125,23 @@ class DashboardService {
     return out;
   }
 
-  async loadData() {
-    const [students, payments, levels, subjects, stuSubjects, settings] = await Promise.all([
+  async loadData(force = false) {
+    if (!force && this.students.length && Date.now() - this._cacheAt < 60000) return;
+    const [students, payments, levels, subjects, stuSubjects, settings, exp] = await Promise.all([
       this.fetchAll('students', 'created_at'),
       this.fetchAll('payments', 'created_at'),
       supabase.from('fee_levels').select('*').order('sort_order'),
       supabase.from('fee_subjects').select('*').order('sort_order'),
       this.fetchAll('student_subjects', 'created_at', true),
-      supabase.from('finance_settings').select('*').eq('id', 1).maybeSingle()
+      supabase.from('finance_settings').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('expenses').select('*').order('expense_date', { ascending: false })
     ]);
     if (levels.error) throw levels.error;
     if (subjects.error) throw subjects.error;
-    this.students = students;
-    this.payments = payments;
-    this.levels = levels.data || [];
-    this.subjects = subjects.data || [];
-    this.stuSubjects = stuSubjects;
-    if (settings.data) this.settings = settings.data;
-    const e = await supabase.from('expenses').select('*').order('expense_date', { ascending: false });
-    this.expenses = e.error ? [] : (e.data || []); // المصاريف للمدير والمحاسب فقط
+    this.students = students; this.payments = payments;
+    this.levels = levels.data || []; this.subjects = subjects.data || []; this.stuSubjects = stuSubjects;
+    if (settings.data) this.settings = { ...this.settings, ...settings.data };
+    this.expenses = exp.error ? [] : (exp.data || []); // المصاريف للمدير والمحاسب فقط
 
     this.payees = []; this.wagePays = [];
     if (this.can('write')) {
@@ -143,15 +157,14 @@ class DashboardService {
       if (!this._subs.has(r.student_id)) this._subs.set(r.student_id, []);
       this._subs.get(r.student_id).push(r);
     });
+    this._cacheAt = Date.now();
   }
 
   // ---------- حساب الرسوم (نفس منطق التطبيق القديم) ----------
   fcv(jm, js, m, sn) { const j = jm || 1; return m < j ? 0 : (m === j ? Math.min(js ?? sn, sn) / sn : 1); }
   fzv(xm, xs, m, sn) { return !xm ? 1 : (m > xm ? 0 : (m === xm ? Math.min(xs ?? sn, sn) / sn : 1)); }
-
   levelOf(st) { return this.levels.find((l) => l.name === st.class_level); }
 
-  // رسوم شهر واحد (fm في التطبيق القديم)
   fmv(st, m) {
     const lv = this.levelOf(st);
     if (!lv) return 0;
@@ -166,15 +179,12 @@ class DashboardService {
     }
     return total;
   }
-
   dueTo(st, upto) {
     const up = upto ?? this.settings.due_month;
     let total = 0;
     for (let m = 1; m <= up; m++) total += this.fmv(st, m);
     return total;
   }
-
-  // نصيب مادة واحدة من رسوم الشهر (sf في التطبيق القديم)
   sfv(st, m, subject) {
     const lv = this.levelOf(st);
     if (!lv || lv.is_fixed) return 0;
@@ -185,7 +195,7 @@ class DashboardService {
     return k * Math.min(c, this.fzv(st.exit_month, st.exit_sessions, m, sn));
   }
 
-  // ---------- الأجور (نفس منطق التطبيق القديم) ----------
+  // ---------- الأجور ----------
   valAt(base, hist, m) {
     let v = +base || 0, k = 0;
     for (const e of hist || []) if (e.m <= m && e.m >= k) { v = +e.a || 0; k = e.m; }
@@ -218,46 +228,71 @@ class DashboardService {
     return a * this.pcAt(t, m, subj) / 100;
   }
   pdue(p, m) { return p.kind === 'teacher' ? this.tp(p, m) : (m <= this.settings.due_month ? this.salAt(p, m) : 0); }
-  ppaid(p, m) {
-    return this.wagePays.filter((w) => w.payee_id === p.id && (!m || w.period_month === m)).reduce((a, w) => a + Number(w.amount), 0);
-  }
+  ppaid(p, m) { return this.wagePays.filter((w) => w.payee_id === p.id && (!m || w.period_month === m)).reduce((a, w) => a + Number(w.amount), 0); }
   prest(p) { let r = 0; for (let m = 1; m <= 12; m++) r += Math.max(0, this.pdue(p, m) - this.ppaid(p, m)); return r; }
-  fixedCost(m) {
-    return m <= this.settings.due_month ? this.rentAt(m) + this.staffList().reduce((a, b) => a + this.salAt(b, m), 0) : 0;
-  }
+  fixedCost(m) { return m <= this.settings.due_month ? this.rentAt(m) + this.staffList().reduce((a, b) => a + this.salAt(b, m), 0) : 0; }
   teacherCost(m) { return this.teachers().reduce((a, t) => a + this.tp(t, m), 0); }
   otherCost(m) { return this.expenses.filter((e) => (e.period_month ?? monthIdx(e.expense_date)) === m).reduce((a, e) => a + Number(e.amount), 0); }
 
   paidBy(id) { return this._pay.get(id) || 0; }
   balanceOf(st) { return this.dueTo(st) - this.paidBy(st.id); }
-  studentName(id) { const s = this.students.find((x) => x.id === id); return s ? s.first_name + (s.last_name ? ' ' + s.last_name : '') : '—'; }
   fullName(s) { return s.first_name + (s.last_name ? ' ' + s.last_name : ''); }
+  studentName(id) { const s = this.students.find((x) => x.id === id); return s ? this.fullName(s) : '—'; }
   isExited(s) { return !!s.exit_month && s.exit_month <= this.settings.due_month; }
+  debtors() { return this.students.map((s) => ({ s, b: this.balanceOf(s) })).filter((x) => x.b > 0.005).sort((a, b) => b.b - a.b); }
+
+  // ---------- رسائل الأولياء ----------
+  waLink(phone, text) {
+    let d = String(phone || '').replace(/\D/g, '');
+    if (d.startsWith('00')) d = d.slice(2); else if (d.startsWith('0')) d = '213' + d.slice(1);
+    return `https://wa.me/${d}?text=${encodeURIComponent(text)}`;
+  }
+  duesMsg(s, b) {
+    return fillTpl(this.settings.msg_dues, { parent: s.guardian_name || 'ولي الأمر', name: this.fullName(s), amount: fmt(b),
+      month: MONTHS[this.settings.due_month - 1], school: this.settings.school_name });
+  }
+  absenceMsg(s, date, subject) {
+    return fillTpl(this.settings.msg_absence, { parent: s.guardian_name || 'ولي الأمر', name: this.fullName(s),
+      subject: subject || 'الحصة', date, school: this.settings.school_name });
+  }
+  waBtn(s, text) {
+    return s.guardian_phone
+      ? `<a class="btn-sm" target="_blank" rel="noopener" href="${esc(this.waLink(s.guardian_phone, text))}">📤 واتساب</a>`
+      : `<button class="btn-sm" onclick="dashboardService.editStudent('${s.id}')">➕ أضف رقم الولي</button>`;
+  }
 
   // ---------- التنقل ----------
   async switchSection(section) {
+    this.stopScan();
+    this._charts.forEach((c) => { try { c.destroy(); } catch (e) { /* ignore */ } });
+    this._charts = [];
     this.section = section;
     document.querySelectorAll('.sidebar-link').forEach((l) => l.classList.toggle('active', l.dataset.section === section));
     const titles = { home: 'الرئيسية', students: 'إدارة الطلاب', payments: 'إدارة الدفعات', debts: 'الديون والمتأخرات',
-      attendance: 'الحضور والغياب', expenses: 'إدارة المصاريف', wages: 'أجور الأساتذة والموظفين', notifications: 'تذكيرات واتساب',
-      reports: 'التقارير المالية', settings: 'الإعدادات' };
+      attendance: 'الحضور والغياب', qr: 'بطاقات QR', expenses: 'إدارة المصاريف', wages: 'أجور الأساتذة والموظفين',
+      notifications: 'رسائل الأولياء', reports: 'التقارير المالية', settings: 'الإعدادات' };
     document.getElementById('pageTitle').textContent = titles[section] || 'لوحة التحكم';
     const area = document.getElementById('dashboardContent');
     area.innerHTML = '<div class="alert alert-info">جارٍ التحميل…</div>';
     try {
       await this.loadData();
       area.innerHTML = this['render_' + section]();
-      if (section === 'attendance') this.loadAttendance(document.getElementById('attDate').value);
+      await this.after(section);
     } catch (error) {
       this.showError('تعذّر تحميل البيانات: ' + error.message);
     }
   }
 
+  async after(section) {
+    if (section === 'attendance') await this.loadAttendance();
+    if (section === 'qr') await this.drawQrCards();
+    if (section === 'reports') await this.drawReports();
+  }
+
   // ---------- الأقسام ----------
   render_home() {
     const due = this.settings.due_month;
-    const collected = this.payments.filter((p) => (p.period_month ?? monthIdx(p.payment_date)) === due)
-      .reduce((a, p) => a + Number(p.amount), 0);
+    const collected = this.payments.filter((p) => (p.period_month ?? monthIdx(p.payment_date)) === due).reduce((a, p) => a + Number(p.amount), 0);
     const totalDue = this.students.reduce((a, s) => a + this.dueTo(s), 0);
     const totalPaid = this.payments.reduce((a, p) => a + Number(p.amount), 0);
     const arrears = this.debtors();
@@ -269,8 +304,7 @@ class DashboardService {
     ];
     if (this.can('write')) cards.push(['👩‍🏫', 'أجور غير مدفوعة', fmt(this.payees.reduce((a, p) => a + this.prest(p), 0)) + ' دج', 'orange']);
     return `<div class="stats-grid">${cards.map(([i, l, v, c]) =>
-      `<div class="stat-card stat-${c}"><div class="stat-icon">${i}</div><div class="stat-content"><div class="stat-value">${v}</div><div class="stat-label">${l}</div></div></div>`
-    ).join('')}</div>
+      `<div class="stat-card stat-${c}"><div class="stat-icon">${i}</div><div class="stat-content"><div class="stat-value">${v}</div><div class="stat-label">${l}</div></div></div>`).join('')}</div>
     <div class="card"><h3>📊 الوضع المالي حتى ${MONTHS[due - 1]}</h3>
       <p>المستحق: <b>${fmt(totalDue)}</b> دج &nbsp;·&nbsp; المدفوع: <b>${fmt(totalPaid)}</b> دج</p>
       <p class="text-muted">يُحسب لكل مادة على حدة، وبحسب الحصص من تاريخ دخول الطالب (${this.settings.sessions_per_month} حصص في الشهر).</p></div>`;
@@ -278,233 +312,261 @@ class DashboardService {
 
   render_students() {
     const rows = this.students.map((s) => {
-      const subs = (this._subs.get(s.id) || []).length;
-      const lv = this.levelOf(s);
-      const bal = this.balanceOf(s);
+      const subs = (this._subs.get(s.id) || []).length, lv = this.levelOf(s), bal = this.balanceOf(s);
       return `<tr class="${this.isExited(s) || !s.is_active ? 'muted' : ''}" data-name="${esc(this.fullName(s))}">
         <td>${esc(this.fullName(s))}${s.exit_month ? ` <span class="text-muted">(${this.isExited(s) ? 'متوقف' : 'سيتوقف'} ${esc(s.exit_date || MONTHS[s.exit_month - 1])})</span>` : ''}</td>
         <td>${esc(s.class_level)}</td><td>${lv && lv.is_fixed ? 'شامل' : subs}</td>
-        <td>${fmt(this.dueTo(s))}</td><td>${fmt(this.paidBy(s.id))}</td>
-        <td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td>
-        <td>${this.can('write') ? `<button class="btn-sm" onclick="dashboardService.exitStudent('${s.id}')">${s.exit_month ? '✏️ التوقف' : '🚪 توقف'}</button> <button class="btn-sm" onclick="dashboardService.toggleActive('${s.id}',${!s.is_active})">${s.is_active ? 'أرشفة' : 'تفعيل'}</button>` : ''}</td></tr>`;
+        <td>${fmt(this.dueTo(s))}</td><td>${fmt(this.paidBy(s.id))}</td><td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td>
+        <td class="nowrap">${this.can('write') ? `<button class="btn-sm" onclick="dashboardService.editStudent('${s.id}')">✏️ تعديل</button>
+          <button class="btn-sm" onclick="dashboardService.exitStudent('${s.id}')">${s.exit_month ? '✏️ التوقف' : '🚪 توقف'}</button>
+          <button class="btn-sm" onclick="dashboardService.toggleActive('${s.id}',${!s.is_active})">${s.is_active ? 'أرشفة' : 'تفعيل'}</button>` : ''}</td></tr>`;
     }).join('');
     return `<div class="card"><div class="section-header"><h3>👨‍🎓 الطلاب (${this.students.length})</h3>
       ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addStudent()">+ إضافة طالب</button>' : ''}</div>
-      <input class="form-control" style="margin-bottom:1rem" placeholder="🔎 بحث بالاسم" oninput="dashboardService.filterRows(this.value)">
+      <input class="form-control" style="margin-bottom:1rem" placeholder="🔎 بحث بالاسم" oninput="dashboardService.filterRowsD(this.value)">
       <div class="table-wrap"><table id="stuTable"><thead><tr><th>الاسم</th><th>المستوى</th><th>المواد</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead>
       <tbody>${rows || '<tr><td colspan="7" class="text-muted">لا يوجد طلاب</td></tr>'}</tbody></table></div></div>`;
   }
 
   filterRows(q) {
     q = q.trim();
-    document.querySelectorAll('#stuTable tbody tr').forEach((tr) => {
-      tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none';
-    });
+    document.querySelectorAll('#stuTable tbody tr').forEach((tr) => { tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none'; });
   }
 
   render_payments() {
-    const rows = [...this.payments].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 150).map((p) =>
+    const all = [...this.payments].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const rows = all.slice(0, this.limits.payments).map((p) =>
       `<tr><td>${esc(p.period_month ? MONTHS[p.period_month - 1] : '')}</td><td>${esc(this.studentName(p.student_id))}</td>
       <td>${fmt(p.amount)}</td><td>${({ cash: 'نقداً', check: 'صك', transfer: 'تحويل' })[p.payment_method] || ''}</td><td>${esc(p.receipt_number)}</td></tr>`).join('');
-    return `<div class="card"><div class="section-header"><h3>💰 الدفعات (${this.payments.length})</h3>
+    return `<div class="card"><div class="section-header"><h3>💰 الدفعات (${all.length})</h3>
       ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addPayment()">+ تسجيل دفعة</button>' : ''}</div>
       <div class="table-wrap"><table><thead><tr><th>عن شهر</th><th>الطالب</th><th>المبلغ</th><th>الطريقة</th><th>الوصل</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="5" class="text-muted">لا توجد دفعات</td></tr>'}</tbody></table></div></div>`;
+      <tbody>${rows || '<tr><td colspan="5" class="text-muted">لا توجد دفعات</td></tr>'}</tbody></table></div>
+      ${all.length > this.limits.payments ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.more(\'payments\')">عرض المزيد</button>' : ''}</div>`;
   }
-
-  debtors() {
-    return this.students.map((s) => ({ s, b: this.balanceOf(s) })).filter((x) => x.b > 0.005).sort((a, b) => b.b - a.b);
-  }
+  more(key) { this.limits[key] += 100; this.switchSection(this.section); }
 
   render_debts() {
-    const d = this.debtors();
-    const total = d.reduce((a, x) => a + x.b, 0);
-    const rows = d.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${esc(s.class_level)}</td><td class="neg">${fmt(b)}</td></tr>`).join('');
+    const d = this.debtors(), total = d.reduce((a, x) => a + x.b, 0);
+    const rows = d.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${esc(s.class_level)}</td><td class="neg">${fmt(b)}</td>
+      <td>${this.can('write') ? this.waBtn(s, this.duesMsg(s, b)) : ''}</td></tr>`).join('');
     return `<div class="card"><h3>📋 المتأخرات: ${fmt(total)} دج (${d.length} طالب)</h3>
-      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="3" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div></div>`;
+      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th><th>رسالة للولي</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div></div>`;
+  }
+
+  // ---------- الحضور حسب المادة ----------
+  attendees(subject) {
+    const act = this.students.filter((s) => s.is_active && !this.isExited(s));
+    if (subject === '') return act.filter((s) => { const l = this.levelOf(s); return l && l.is_fixed; });
+    return act.filter((s) => (this._subs.get(s.id) || []).some((r) => r.subject === subject));
   }
 
   render_attendance() {
-    return `<div class="card"><h3>📊 تسجيل الحضور</h3>
-      <div class="form-group"><label for="attDate">التاريخ:</label>
-      <input type="date" id="attDate" class="form-control" value="${todayStr()}" onchange="dashboardService.loadAttendance(this.value)"></div>
-      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>الحالة</th></tr></thead><tbody id="attBody"></tbody></table></div>
+    return `<div class="card"><h3>📊 تسجيل الحضور حسب المادة</h3>
+      <div class="form-group"><label for="attDate">التاريخ</label><input type="date" id="attDate" class="form-control" value="${todayStr()}" onchange="dashboardService.loadAttendance()"></div>
+      <div class="form-group"><label for="attSub">المادة</label><select id="attSub" class="form-control" onchange="dashboardService.loadAttendance()">
+        <option value="">حضور عام / التحضيري</option>${this.subjects.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="row"><button class="btn btn-primary" id="scanBtn" onclick="dashboardService.toggleScan()">📷 مسح رمز QR</button>
+        <a class="btn btn-secondary" href="#qr" onclick="dashboardService.switchSection('qr');return false">بطاقات QR</a></div>
+      <div id="scanBox" style="display:none"><video id="scanVid" playsinline muted style="width:100%;border-radius:10px;margin-top:.6rem"></video>
+        <div class="text-muted" id="scanMsg">وجّه الكاميرا نحو رمز التلميذ</div></div>
+      <div class="table-wrap" style="margin-top:1rem"><table><thead><tr><th>الطالب</th><th>الحالة</th><th>رسالة غياب</th></tr></thead><tbody id="attBody"></tbody></table></div>
       <button class="btn btn-primary btn-block mt-4" onclick="dashboardService.saveAttendance()">حفظ الحضور</button>
       <div id="attMsg" class="mt-4"></div></div>`;
   }
 
-  async loadAttendance(date) {
+  attCtx() { return { date: document.getElementById('attDate').value, subject: document.getElementById('attSub').value }; }
+
+  attRow(s, status, source, date, subject) {
+    const wa = s.guardian_phone
+      ? `<a class="btn-sm wa" target="_blank" rel="noopener" href="${esc(this.waLink(s.guardian_phone, this.absenceMsg(s, date, subject)))}" style="${status === 'absent' ? '' : 'display:none'}">📤 غياب</a>`
+      : `<button class="btn-sm wa" style="${status === 'absent' ? '' : 'display:none'}" onclick="dashboardService.editStudent('${s.id}')">➕ رقم الولي</button>`;
+    return `<tr data-id="${s.id}"><td>${esc(this.fullName(s))}</td>
+      <td><select class="form-control att-sel" data-id="${s.id}" data-src="${esc(source || 'manual')}" onchange="dashboardService.attChange(this)">
+        ${[['', '— لم يُسجَّل'], ['present', 'حاضر'], ['absent', 'غائب'], ['late', 'متأخر']].map(([v, t]) => `<option value="${v}" ${status === v ? 'selected' : ''}>${t}</option>`).join('')}
+      </select></td><td>${wa}</td></tr>`;
+  }
+  attChange(sel) {
+    const wa = sel.closest('tr').querySelector('.wa');
+    if (wa) wa.style.display = sel.value === 'absent' ? '' : 'none';
+  }
+
+  async loadAttendance() {
     const body = document.getElementById('attBody');
     if (!body) return;
-    const { data, error } = await supabase.from('student_attendance').select('student_id,status').eq('attendance_date', date);
-    if (error) { body.innerHTML = `<tr><td colspan="2" class="neg">${esc(error.message)}</td></tr>`; return; }
-    const map = Object.fromEntries((data || []).map((r) => [r.student_id, r.status]));
-    body.innerHTML = this.students.filter((s) => s.is_active && !this.isExited(s)).map((s) => `<tr><td>${esc(this.fullName(s))}</td>
-      <td><select class="form-control att-sel" data-id="${s.id}">
-        ${[['present', 'حاضر'], ['absent', 'غائب'], ['late', 'متأخر']].map(([v, t]) =>
-          `<option value="${v}" ${(map[s.id] || 'present') === v ? 'selected' : ''}>${t}</option>`).join('')}
-      </select></td></tr>`).join('') || '<tr><td colspan="2" class="text-muted">لا يوجد طلاب</td></tr>';
+    const { date, subject } = this.attCtx();
+    const { data, error } = await supabase.from('student_attendance').select('student_id,status,source').eq('attendance_date', date).eq('subject', subject);
+    if (error) { body.innerHTML = `<tr><td colspan="3" class="neg">${esc(error.message)}</td></tr>`; return; }
+    const map = Object.fromEntries((data || []).map((r) => [r.student_id, r]));
+    const list = this.attendees(subject);
+    body.innerHTML = list.map((s) => this.attRow(s, map[s.id]?.status || '', map[s.id]?.source, date, subject)).join('')
+      || '<tr><td colspan="3" class="text-muted">لا يوجد طلاب مسجّلون في هذه المادة</td></tr>';
   }
 
   async saveAttendance() {
-    const date = document.getElementById('attDate').value;
-    const rows = [...document.querySelectorAll('.att-sel')].map((sel) => ({
-      student_id: sel.dataset.id, attendance_date: date, status: sel.value, recorded_by: this.userId
-    }));
+    const { date, subject } = this.attCtx();
+    const sels = [...document.querySelectorAll('.att-sel')];
+    const up = sels.filter((x) => x.value).map((x) => ({ student_id: x.dataset.id, attendance_date: date, subject, status: x.value, source: x.dataset.src || 'manual', recorded_by: this.userId }));
+    const del = sels.filter((x) => !x.value).map((x) => x.dataset.id);
     const msg = document.getElementById('attMsg');
-    if (!rows.length) return;
-    const { error } = await supabase.from('student_attendance').upsert(rows, { onConflict: 'student_id,attendance_date' });
-    msg.innerHTML = error ? `<div class="alert alert-danger">${esc(error.message)}</div>` : '<div class="alert alert-success">تم حفظ الحضور ✓</div>';
+    try {
+      if (up.length) { const { error } = await supabase.from('student_attendance').upsert(up, { onConflict: 'student_id,attendance_date,subject' }); if (error) throw error; }
+      if (del.length) { const { error } = await supabase.from('student_attendance').delete().eq('attendance_date', date).eq('subject', subject).in('student_id', del); if (error) throw error; }
+      msg.innerHTML = '<div class="alert alert-success">تم حفظ الحضور ✓</div>';
+    } catch (e) { msg.innerHTML = `<div class="alert alert-danger">${esc(e.message)}</div>`; }
   }
 
-  render_expenses() {
-    const rows = this.expenses.slice(0, 150).map((e) => `<tr><td>${esc(e.expense_date)}</td><td>${esc(e.category)}</td><td>${esc(e.description)}</td><td>${fmt(e.amount)}</td></tr>`).join('');
-    return `<div class="card"><div class="section-header"><h3>💸 المصاريف</h3>
-      ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addExpense()">+ إضافة مصروف</button>' : ''}</div>
-      <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>البند</th><th>الوصف</th><th>المبلغ</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد مصاريف</td></tr>'}</tbody></table></div></div>`;
+  // ---------- مسح QR ----------
+  findByCode(code) { code = String(code || '').trim(); return this.students.find((s) => s.legacy_id === code || s.id === code); }
+
+  async markPresent(s, date, subject, source = 'qr') {
+    const { error } = await supabase.from('student_attendance').upsert([{ student_id: s.id, attendance_date: date, subject, status: 'present', source, recorded_by: this.userId }],
+      { onConflict: 'student_id,attendance_date,subject' });
+    if (error) throw error;
   }
 
-  waLink(phone, text) {
-    let d = String(phone || '').replace(/\D/g, '');
-    if (d.startsWith('00')) d = d.slice(2);
-    else if (d.startsWith('0')) d = '213' + d.slice(1);
-    return `https://wa.me/${d}?text=${encodeURIComponent(text)}`;
+  async onScan(payload) {
+    const code = payload.split('#att-')[1] || payload; // يقبل بطاقات التطبيق القديم والجديدة
+    const now = Date.now();
+    if (code === this.scan.last && now - this.scan.lastT < 3000) return;
+    this.scan.last = code; this.scan.lastT = now;
+    const msg = document.getElementById('scanMsg');
+    const s = this.findByCode(code);
+    if (!s) { if (msg) msg.textContent = '❌ رمز غير معروف'; return; }
+    const { date, subject } = this.attCtx();
+    try {
+      await this.markPresent(s, date, subject);
+      let row = document.querySelector(`#attBody tr[data-id="${s.id}"]`);
+      if (!row) { document.getElementById('attBody').insertAdjacentHTML('beforeend', this.attRow(s, 'present', 'qr', date, subject)); row = document.querySelector(`#attBody tr[data-id="${s.id}"]`); }
+      const sel = row.querySelector('.att-sel'); sel.value = 'present'; sel.dataset.src = 'qr'; this.attChange(sel);
+      const enrolled = this.attendees(subject).some((x) => x.id === s.id);
+      if (msg) msg.textContent = `✔ ${this.fullName(s)}${enrolled ? '' : ' (غير مسجّل في هذه المادة)'}`;
+      if (navigator.vibrate) navigator.vibrate(60);
+    } catch (e) { if (msg) msg.textContent = '❌ ' + e.message; }
   }
 
-  render_notifications() {
-    const d = this.debtors().filter(({ s }) => s.guardian_phone);
-    const missing = this.debtors().length - d.length;
-    const rows = d.map(({ s, b }) => {
-      const text = `السلام عليكم ${s.guardian_name || ''}، نذكّركم بأن المبلغ المتبقي على التلميذ ${this.fullName(s)} هو ${fmt(b)} دج. شكراً لتعاونكم. مدرسة النور الخاصة`;
-      return `<tr><td>${esc(this.fullName(s))}</td><td>${fmt(b)}</td>
-        <td><a class="btn-sm" target="_blank" rel="noopener" href="${esc(this.waLink(s.guardian_phone, text))}">📤 إرسال واتساب</a></td></tr>`;
-    }).join('');
-    return `<div class="card"><h3>📱 تذكير الأولياء بالمتأخرات</h3>
-      <p class="text-muted">يظهر هنا من له رقم هاتف ولي مسجّل. ${missing ? `(${missing} متأخراً بلا رقم هاتف، أضف الرقم لهم أولاً)` : ''}</p>
-      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المتبقي</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="3" class="text-muted">لا يوجد متأخرون لديهم رقم هاتف</td></tr>'}</tbody></table></div></div>`;
-  }
+  async toggleScan() { if (this.scan.on) { this.stopScan(); return; } await this.startScan(); }
 
-  render_reports() {
-    const due = this.settings.due_month;
-    const last = Math.max(due, ...this.payments.map((p) => p.period_month || 0), ...this.expenses.map((e) => e.period_month || 0));
-    const wages = this.can('write');
-    const rows = [];
-    let tIn = 0, tOut = 0;
-    for (let m = 1; m <= last; m++) {
-      const dueM = this.students.reduce((a, s) => a + this.fmv(s, m), 0);
-      const inc = this.payments.filter((p) => (p.period_month ?? monthIdx(p.payment_date)) === m).reduce((a, p) => a + Number(p.amount), 0);
-      const wage = wages ? this.fixedCost(m) + this.teacherCost(m) : 0;
-      const oth = this.otherCost(m);
-      tIn += inc; tOut += wage + oth;
-      rows.push(`<tr><td>${MONTHS[m - 1]}</td><td>${m <= due ? fmt(dueM) : '—'}</td><td>${fmt(inc)}</td>${wages ? `<td>${fmt(wage)}</td>` : ''}<td>${fmt(oth)}</td><td class="${inc - wage - oth < 0 ? 'neg' : ''}">${fmt(inc - wage - oth)}</td></tr>`);
+  async startScan() {
+    const msg = document.getElementById('scanMsg');
+    try {
+      await loadLib('jsqr');
+      this.scan.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      this.scan.on = true;
+      document.getElementById('scanBox').style.display = 'block';
+      document.getElementById('scanBtn').textContent = '⏹ إيقاف الكاميرا';
+      const v = document.getElementById('scanVid');
+      v.srcObject = this.scan.stream; await v.play();
+      const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+      let last = 0;
+      const tick = (t) => {
+        if (!this.scan.on) return;
+        if (v.readyState >= 2 && t - last > 200) {
+          last = t; c.width = v.videoWidth; c.height = v.videoHeight; x.drawImage(v, 0, 0);
+          const im = x.getImageData(0, 0, c.width, c.height), r = window.jsQR && window.jsQR(im.data, c.width, c.height);
+          if (r && r.data) this.onScan(r.data);
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    } catch (e) {
+      this.stopScan();
+      alert('تعذّر تشغيل الكاميرا: ' + e.message + '\nيمكنك مسح البطاقة بكاميرا الهاتف العادية، أو التسجيل يدوياً.');
     }
-    return `<div class="card"><h3>📈 التقرير الشهري (دج)</h3><div class="table-wrap"><table>
-      <thead><tr><th>الشهر</th><th>المستحق</th><th>المحصّل</th>${wages ? '<th>أجور وإيجار</th>' : ''}<th>مصاريف أخرى</th><th>الصافي</th></tr></thead><tbody>${rows.join('')}</tbody>
-      <tfoot><tr><th>المجموع</th><th></th><th>${fmt(tIn)}</th>${wages ? '<th></th>' : ''}<th></th><th class="${tIn - tOut < 0 ? 'neg' : ''}">${fmt(tIn - tOut)}</th></tr></tfoot></table></div>
-      <p class="text-muted">الأجور المحسوبة: إيجار + رواتب الموظفين + نسب الأساتذة (حتى شهر ${MONTHS[due - 1]}).</p></div>`;
   }
 
-  render_settings() {
-    return `<div class="card"><h3>⚙️ الإعدادات</h3>
-      <div class="setting-item"><div><h4>الشهر الحالي للحساب</h4><p class="text-muted">يُحسب المستحق حتى هذا الشهر (حالياً: ${MONTHS[this.settings.due_month - 1]})</p></div>
-        ${this.can('admin') ? '<button class="btn btn-secondary" onclick="dashboardService.setDueMonth()">تغيير</button>' : ''}</div>
-      <div class="setting-item"><div><h4>الإيجار الشهري</h4><p class="text-muted">${fmt(this.rentAt(this.settings.due_month))} دج</p></div></div>
-      <div class="setting-item"><div><h4>أسعار المستويات</h4><p class="text-muted">${this.levels.map((l) => `${esc(l.name)}: ${fmt(l.price)}${l.is_fixed ? ' (شامل)' : ''}`).join(' · ')}</p></div></div>
-      <div class="setting-item"><div><h4>التحقق بخطوتين</h4><p class="text-muted">إدارة حماية حسابك</p></div>
-        <a class="btn btn-primary" href="setup-2fa.html">إدارة</a></div>
-      <div class="setting-item"><div><h4>تغيير كلمة السر</h4><p class="text-muted">اختر كلمة سر قوية جديدة</p></div>
-        <button class="btn btn-secondary" onclick="dashboardService.changePassword()">تغيير</button></div>
-      <div class="setting-item"><div><h4>سجل الأحداث الأمنية</h4><p class="text-muted">آخر 10 أحداث على حسابك</p></div>
-        <button class="btn btn-secondary" onclick="dashboardService.viewSecurityLogs()">عرض</button></div>
-      <div id="settingsOut"></div></div>`;
+  stopScan() {
+    this.scan.on = false;
+    if (this.scan.stream) { this.scan.stream.getTracks().forEach((t) => t.stop()); this.scan.stream = null; }
+    const box = document.getElementById('scanBox'), btn = document.getElementById('scanBtn');
+    if (box) box.style.display = 'none';
+    if (btn) btn.textContent = '📷 مسح رمز QR';
   }
 
-  // ---------- نوافذ الإدخال ----------
-  modal(title, bodyHtml, onSubmit) {
-    const m = document.getElementById('modal');
-    m.innerHTML = `<div class="modal-back"><form class="modal-card" id="mForm"><h3>${esc(title)}</h3>${bodyHtml}
-      <div id="mErr" class="alert alert-danger" style="display:none"></div>
-      <div class="row"><button type="submit" class="btn btn-primary">حفظ</button>
-      <button type="button" class="btn btn-secondary" onclick="dashboardService.closeModal()">إلغاء</button></div></form></div>`;
-    document.getElementById('mForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const f = Object.fromEntries(fd.entries());
-      f._subs = fd.getAll('sub');
-      try { await onSubmit(f); this.closeModal(); await this.switchSection(this.section); }
-      catch (err) { const el = document.getElementById('mErr'); el.textContent = err.message; el.style.display = 'block'; }
-    });
-  }
-  closeModal() { document.getElementById('modal').innerHTML = ''; }
-  field(name, label, type = 'text', extra = '') {
-    return `<div class="form-group"><label>${label}</label><input class="form-control" name="${name}" type="${type}" ${extra}></div>`;
-  }
-  monthSelect(name, selected, label) {
-    return `<div class="form-group"><label>${label}</label><select class="form-control" name="${name}">${
-      MONTHS.map((t, i) => `<option value="${i + 1}" ${i + 1 === selected ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`;
+  // عند فتح رابط البطاقة بكاميرا الهاتف العادية: finance.html#att-CODE
+  handleScanHash(code) {
+    const s = this.findByCode(code);
+    history.replaceState(null, '', location.pathname);
+    if (!s) { alert('رمز غير معروف'); return; }
+    const lv = this.levelOf(s);
+    const subs = lv && lv.is_fixed ? [''] : (this._subs.get(s.id) || []).map((r) => r.subject);
+    this.modal('تسجيل حضور: ' + this.fullName(s),
+      `<div class="form-group"><label>المادة</label><select class="form-control" name="subject">${(subs.length ? subs : ['']).map((x) => `<option value="${esc(x)}">${esc(x || 'حضور عام')}</option>`).join('')}</select></div>` +
+      this.field('date', 'التاريخ', 'date', `value="${todayStr()}" required`),
+      async (f) => { await this.markPresent(s, f.date, f.subject); });
   }
 
-  addStudent() {
-    const sn = this.settings.sessions_per_month;
-    this.modal('إضافة طالب', [
-      this.field('first_name', 'الاسم الكامل', 'text', 'required'),
-      `<div class="form-group"><label>المستوى</label><select class="form-control" name="class_level" required>${
-        this.levels.map((l) => `<option value="${esc(l.name)}">${esc(l.name)} — ${fmt(l.price)} دج${l.is_fixed ? ' (شامل)' : ''}</option>`).join('')}</select></div>`,
-      `<div class="form-group"><label>المواد (للمستويات غير الشاملة)</label><div class="checks">${
-        this.subjects.map((s) => `<label class="chk"><input type="checkbox" name="sub" value="${esc(s.name)}"> ${esc(s.name)}</label>`).join('')}</div></div>`,
-      this.monthSelect('join_month', this.settings.due_month, 'شهر الدخول'),
-      `<div class="form-group"><label>الحصص المتبقية في شهر الدخول (من ${sn})</label><select class="form-control" name="join_sessions">${
-        Array.from({ length: sn }, (_, i) => sn - i).map((n) => `<option value="${n}">${n}</option>`).join('')}</select></div>`,
-      this.field('entry_date', 'تاريخ الدخول', 'date', `value="${todayStr()}"`),
-      this.field('discount_percent', 'تخفيض %', 'number', 'min="0" max="100" step="1" value="0"'),
-      this.field('guardian_name', 'اسم الولي (اختياري)'), this.field('guardian_phone', 'هاتف الولي (اختياري)', 'tel')
-    ].join(''), async (f) => {
-      const { data, error } = await supabase.from('students').insert({
-        first_name: f.first_name.trim(), last_name: '', class_level: f.class_level,
-        join_month: Number(f.join_month), join_sessions: Number(f.join_sessions), entry_date: f.entry_date || null,
-        discount_percent: Number(f.discount_percent) || 0,
-        guardian_name: f.guardian_name.trim() || null, guardian_phone: f.guardian_phone.trim() || null
-      }).select('id').single();
-      if (error) throw error;
-      if (f._subs.length) {
-        const { error: e2 } = await supabase.from('student_subjects').insert(
-          f._subs.map((subject) => ({ student_id: data.id, subject, has_own_start: false })));
-        if (e2) throw e2;
-      }
-    });
+  // ---------- بطاقات QR ----------
+  qrPayload(s) {
+    const base = location.origin + location.pathname.replace(/[^/]*$/, '');
+    return base + 'finance.html#att-' + (s.legacy_id || s.id);
+  }
+  render_qr() {
+    return `<div class="card"><div class="section-header"><h3>🔳 بطاقات QR للحضور</h3>
+      <button class="btn btn-primary noprint" onclick="window.print()">🖨️ طباعة</button></div>
+      <p class="text-muted noprint">تتوافق مع بطاقات التطبيق القديم أيضاً. لحفظها PDF اختر الطباعة ← حفظ كـ PDF. ${this.can('write') ? '' : ''}</p>
+      <input class="form-control noprint" style="margin-bottom:1rem" placeholder="🔎 بحث بالاسم" oninput="dashboardService.filterQr(this.value)">
+      <div id="qrGrid" class="qr-grid"><div class="text-muted">جارٍ إنشاء الرموز…</div></div></div>`;
+  }
+  filterQr(q) { q = q.trim(); document.querySelectorAll('#qrGrid .qc').forEach((c) => { c.style.display = !q || (c.dataset.name || '').includes(q) ? '' : 'none'; }); }
+  async drawQrCards() {
+    const grid = document.getElementById('qrGrid');
+    await loadLib('qrgen');
+    const list = this.students.filter((s) => s.is_active && !this.isExited(s));
+    grid.innerHTML = list.map((s) => {
+      const q = window.qrcode(0, 'M'); q.addData(this.qrPayload(s)); q.make();
+      return `<div class="qc" data-name="${esc(this.fullName(s))}"><div class="qr">${q.createSvgTag(4, 2)}</div><b>${esc(this.fullName(s))}</b><small>${esc(s.class_level)}</small></div>`;
+    }).join('') || '<div class="text-muted">لا يوجد طلاب</div>';
   }
 
-  exitChg(d) {
-    if (!d) return;
-    const sn = this.settings.sessions_per_month;
-    const dim = new Date(+d.slice(0, 4), +d.slice(5, 7), 0).getDate();
-    const v = Math.max(1, Math.min(sn, Math.round(sn * (+d.slice(8, 10)) / dim)));
-    const el = document.querySelector('#mForm [name=exit_sessions]');
-    if (el) el.value = String(v);
+  // ---------- المصاريف ----------
+  expList() {
+    return this.expenses.filter((e) => this.expMonth === 'all' || (e.period_month ?? monthIdx(e.expense_date)) === Number(this.expMonth));
+  }
+  setExpMonth(v) { this.expMonth = v; this.switchSection('expenses'); }
+  render_expenses() {
+    const list = this.expList(), total = list.reduce((a, e) => a + Number(e.amount), 0);
+    const by = {};
+    list.forEach((e) => { by[e.category] = (by[e.category] || 0) + Number(e.amount); });
+    const cats = Object.entries(by).sort((a, b) => b[1] - a[1]);
+    const rows = list.slice(0, this.limits.expenses).map((e) => `<tr><td>${esc(e.expense_date)}</td><td><span class="badge">${esc(e.category)}</span></td><td>${esc(e.description)}</td><td class="neg">${fmt(e.amount)}</td>
+      <td>${this.can('admin') ? `<button class="btn-sm" onclick="dashboardService.deleteExpense('${e.id}')" title="حذف">🗑️</button>` : ''}</td></tr>`).join('');
+    return `<div class="stats-grid">
+        <div class="stat-card stat-red"><div class="stat-icon">💸</div><div class="stat-content"><div class="stat-value">${fmt(total)} دج</div><div class="stat-label">إجمالي المصاريف ${this.expMonth === 'all' ? '(كل السنة)' : '(' + MONTHS[this.expMonth - 1] + ')'}</div></div></div>
+        <div class="stat-card stat-orange"><div class="stat-icon">🧾</div><div class="stat-content"><div class="stat-value">${list.length}</div><div class="stat-label">عدد المعاملات</div></div></div>
+        <div class="stat-card"><div class="stat-icon">🗂️</div><div class="stat-content"><div class="stat-value">${cats.length}</div><div class="stat-label">فئات مستعملة</div></div></div></div>
+      <div class="card"><div class="section-header"><h3>💸 سجل المصاريف</h3>
+        <div class="actions"><select class="form-control" style="width:auto" onchange="dashboardService.setExpMonth(this.value)">
+          <option value="all">كل الأشهر</option>${MONTHS.map((t, i) => `<option value="${i + 1}" ${String(this.expMonth) === String(i + 1) ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addExpense()">+ إضافة مصروف</button>' : ''}</div></div>
+        <p class="text-muted">الإيجار ورواتب الموظفين وأجور الأساتذة تُحسب تلقائياً من قسم «الأجور»، فلا تُسجَّل هنا حتى لا تُحتسب مرتين.</p>
+        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>الفئة</th><th>الوصف</th><th>المبلغ</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="text-muted">لا توجد مصاريف</td></tr>'}</tbody></table></div>
+        ${list.length > this.limits.expenses ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.more(\'expenses\')">عرض المزيد</button>' : ''}</div>
+      ${cats.length ? `<div class="card"><h3>حسب الفئة</h3><div class="table-wrap"><table><thead><tr><th>الفئة</th><th>المبلغ</th><th>النسبة</th></tr></thead><tbody>${
+        cats.map(([c, a]) => `<tr><td>${esc(c)}</td><td>${fmt(a)}</td><td><div class="pbar"><span style="width:${total ? (a / total * 100).toFixed(0) : 0}%"></span></div> ${total ? (a / total * 100).toFixed(1) : 0}%</td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
   }
 
-  exitStudent(id) {
-    const s = this.students.find((x) => x.id === id);
-    if (!s) return;
-    const sn = this.settings.sessions_per_month;
-    const cur = s.exit_sessions ?? sn;
-    this.modal(s.exit_month ? 'تعديل توقف: ' + this.fullName(s) : 'تسجيل توقف: ' + this.fullName(s),
-      `<div class="form-group"><label>تاريخ التوقف عن الدراسة</label><input class="form-control" type="date" name="exit_date" value="${esc(s.exit_date || '')}" onchange="dashboardService.exitChg(this.value)"></div>
-       <div class="form-group"><label>الحصص المدروسة في شهر التوقف (من ${sn})</label><select class="form-control" name="exit_sessions">${
-         Array.from({ length: sn }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === cur ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-       <p class="text-muted">لا تُحتسب رسوم الأشهر بعد شهر التوقف، وتبقى الأشهر السابقة كما هي. ${s.exit_month ? 'اترك التاريخ فارغاً ثم احفظ لإلغاء التوقف.' : ''}</p>`,
+  addExpense() {
+    const known = [...new Set([...EXPENSE_CATEGORIES, ...this.expenses.map((e) => e.category)])].filter((c) => c !== 'رواتب' && c !== 'إيجار');
+    this.modal('إضافة مصروف', `<div class="form-group"><label>الفئة</label><select class="form-control" name="category" required>${known.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>` +
+      this.field('description', 'الوصف') + this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
+      this.field('expense_date', 'التاريخ', 'date', `value="${todayStr()}" required`),
     async (f) => {
-      const upd = f.exit_date
-        ? { exit_date: f.exit_date, exit_month: monthIdx(f.exit_date), exit_sessions: Number(f.exit_sessions) }
-        : { exit_date: null, exit_month: null, exit_sessions: null };
-      const { error } = await supabase.from('students').update(upd).eq('id', id);
+      const { error } = await supabase.from('expenses').insert({ category: f.category, description: f.description.trim() || null, amount: Number(f.amount),
+        expense_date: f.expense_date, period_month: monthIdx(f.expense_date), recorded_by: this.userId });
       if (error) throw error;
     });
   }
+  async deleteExpense(id) {
+    if (!confirm('هل أنت متأكد من حذف هذا المصروف؟')) return;
+    const { error } = await supabase.from('expenses').delete().eq('id', id);
+    if (error) { alert(error.message); return; }
+    this.invalidate(); this.switchSection('expenses');
+  }
 
+  // ---------- الأجور ----------
   render_wages() {
     const row = (p) => {
       const due = p.kind === 'teacher' ? Array.from({ length: 12 }, (_, i) => this.tp(p, i + 1)).reduce((a, b) => a + b, 0)
@@ -516,12 +578,10 @@ class DashboardService {
     };
     const head = '<thead><tr><th>الاسم</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead>';
     const T = this.teachers(), F = this.staffList();
-    const fixedNow = this.fixedCost(this.settings.due_month);
     return `<div class="card"><h3>👩‍🏫 الأساتذة (${T.length})</h3><p class="text-muted">النسبة من رسوم المادة ${this.settings.calc_basis === 'due' ? 'المستحقة' : 'المدفوعة'}. اضغط على الاسم لعرض التفاصيل وتسجيل دفعة.</p>
       <div class="table-wrap"><table>${head}<tbody>${T.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد أساتذة</td></tr>'}</tbody></table></div></div>
-      <div class="card"><h3>🧑‍💼 الموظفون (${F.length})</h3>
-      <div class="table-wrap"><table>${head}<tbody>${F.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد موظفون</td></tr>'}</tbody></table></div></div>
-      <div class="card"><h3>🏢 الإيجار</h3><p>الإيجار الشهري: <b>${fmt(this.rentAt(this.settings.due_month))}</b> دج &nbsp;·&nbsp; مجموع الثوابت لشهر ${MONTHS[this.settings.due_month - 1]} (إيجار + رواتب): <b>${fmt(fixedNow)}</b> دج</p></div>`;
+      <div class="card"><h3>🧑‍💼 الموظفون (${F.length})</h3><div class="table-wrap"><table>${head}<tbody>${F.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد موظفون</td></tr>'}</tbody></table></div></div>
+      <div class="card"><h3>🏢 الإيجار</h3><p>الإيجار الشهري: <b>${fmt(this.rentAt(this.settings.due_month))}</b> دج &nbsp;·&nbsp; مجموع الثوابت لشهر ${MONTHS[this.settings.due_month - 1]}: <b>${fmt(this.fixedCost(this.settings.due_month))}</b> دج</p></div>`;
   }
 
   openPayee(id) {
@@ -539,80 +599,271 @@ class DashboardService {
       this.monthSelect('period_month', this.settings.due_month, 'عن شهر') + this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
       this.field('paid_on', 'تاريخ الدفع', 'date', `value="${todayStr()}" required`);
     this.modal(p.name, body, async (f) => {
-      const { error } = await supabase.from('wage_payments').insert({
-        payee_id: id, period_month: Number(f.period_month), paid_on: f.paid_on, amount: Number(f.amount), recorded_by: this.userId
-      });
+      const { error } = await supabase.from('wage_payments').insert({ payee_id: id, period_month: Number(f.period_month), paid_on: f.paid_on, amount: Number(f.amount), recorded_by: this.userId });
+      if (error) throw error;
+    });
+  }
+
+  // ---------- رسائل الأولياء ----------
+  render_notifications() {
+    const d = this.debtors();
+    const rows = d.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${fmt(b)}</td>
+      <td class="nowrap">${this.waBtn(s, this.duesMsg(s, b))} <button class="btn-sm" onclick="dashboardService.copyMsg('${s.id}')">📋 نسخ</button></td></tr>`).join('');
+    const none = d.filter((x) => !x.s.guardian_phone).length;
+    return `<div class="card"><h3>📱 رسائل دفع المستحقات للأولياء</h3>
+      <p class="text-muted">يفتح الزر واتساب بنص جاهز وأنت تضغط «إرسال». ${none ? `(${none} متأخراً بلا رقم ولي، أضف رقمه من الزر)` : ''}</p>
+      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المتبقي</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="3" class="text-muted">لا توجد متأخرات</td></tr>'}</tbody></table></div>
+      ${this.can('admin') ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.editMessages()">✏️ تعديل نص الرسائل</button>' : ''}</div>`;
+  }
+  async copyMsg(id) {
+    const s = this.students.find((x) => x.id === id);
+    try { await navigator.clipboard.writeText(this.duesMsg(s, this.balanceOf(s))); alert('تم نسخ الرسالة'); } catch (e) { alert(this.duesMsg(s, this.balanceOf(s))); }
+  }
+  editMessages() {
+    this.modal('نص الرسائل', this.field('school_name', 'اسم المدرسة', 'text', 'required') +
+      this.area('msg_absence', 'رسالة الغياب', this.settings.msg_absence) + this.area('msg_dues', 'رسالة المستحقات', this.settings.msg_dues) +
+      '<p class="text-muted">المتغيرات: {parent} {name} {subject} {date} {amount} {month} {school}</p>',
+    async (f) => {
+      const { error } = await supabase.from('finance_settings').update({ school_name: f.school_name.trim(), msg_absence: f.msg_absence, msg_dues: f.msg_dues, updated_at: new Date().toISOString() }).eq('id', 1);
+      if (error) throw error;
+    });
+  }
+
+  // ---------- التقارير والرسوم البيانية ----------
+  reportData() {
+    const due = this.settings.due_month;
+    const last = Math.max(due, ...this.payments.map((p) => p.period_month || 0), ...this.expenses.map((e) => e.period_month || 0));
+    const wages = this.can('write');
+    const months = [];
+    for (let m = 1; m <= last; m++) {
+      const dueM = this.students.reduce((a, s) => a + this.fmv(s, m), 0);
+      const inc = this.payments.filter((p) => (p.period_month ?? monthIdx(p.payment_date)) === m).reduce((a, p) => a + Number(p.amount), 0);
+      const staffC = wages && m <= due ? this.staffList().reduce((a, b) => a + this.salAt(b, m), 0) : 0;
+      const rentC = wages && m <= due ? this.rentAt(m) : 0;
+      const teachC = wages ? this.teacherCost(m) : 0;
+      const oth = this.otherCost(m);
+      months.push({ m, dueM, inc, staffC, rentC, teachC, oth, out: staffC + rentC + teachC + oth });
+    }
+    return { due, last, wages, months };
+  }
+
+  render_reports() {
+    const r = this.reportData();
+    const tIn = r.months.reduce((a, x) => a + x.inc, 0), tOut = r.months.reduce((a, x) => a + x.out, 0);
+    const arrears = this.debtors().reduce((a, x) => a + x.b, 0);
+    const rows = r.months.map((x) => `<tr><td>${MONTHS[x.m - 1]}</td><td>${x.m <= r.due ? fmt(x.dueM) : '—'}</td><td>${fmt(x.inc)}</td>${r.wages ? `<td>${fmt(x.staffC + x.rentC + x.teachC)}</td>` : ''}<td>${fmt(x.oth)}</td>
+      <td class="${x.inc - x.out < 0 ? 'neg' : ''}">${fmt(x.inc - x.out)}</td></tr>`).join('');
+    return `<div class="stats-grid">
+      <div class="stat-card stat-green"><div class="stat-icon">💰</div><div class="stat-content"><div class="stat-value">${fmt(tIn)} دج</div><div class="stat-label">إجمالي المحصّل</div></div></div>
+      <div class="stat-card stat-red"><div class="stat-icon">💸</div><div class="stat-content"><div class="stat-value">${fmt(tOut)} دج</div><div class="stat-label">إجمالي التكاليف</div></div></div>
+      <div class="stat-card ${tIn - tOut >= 0 ? '' : 'stat-orange'}"><div class="stat-icon">📊</div><div class="stat-content"><div class="stat-value">${fmt(tIn - tOut)} دج</div><div class="stat-label">الصافي ${tIn ? '(' + ((tIn - tOut) / tIn * 100).toFixed(1) + '%)' : ''}</div></div></div>
+      <div class="stat-card stat-orange"><div class="stat-icon">📋</div><div class="stat-content"><div class="stat-value">${fmt(arrears)} دج</div><div class="stat-label">المتأخرات</div></div></div></div>
+      <div class="card"><div class="section-header"><h3>📈 التقرير الشهري</h3><div class="actions noprint">
+        <button class="btn btn-secondary" onclick="window.print()">🖨️ طباعة</button>
+        <button class="btn btn-secondary" onclick="dashboardService.exportCsv()">⬇️ CSV</button>
+        ${this.can('admin') ? `<button class="btn btn-primary" onclick="dashboardService.archiveMonth()">🗂️ أرشفة ${MONTHS[r.due - 1]}</button>` : ''}</div></div>
+        <div class="charts-grid"><div class="chart-container"><h4>المحصّل مقابل التكاليف</h4><canvas id="chIncome"></canvas></div>
+        <div class="chart-container"><h4>توزيع التكاليف</h4><canvas id="chCosts"></canvas></div></div>
+        <div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المستحق</th><th>المحصّل</th>${r.wages ? '<th>أجور وإيجار</th>' : ''}<th>مصاريف أخرى</th><th>الصافي</th></tr></thead>
+        <tbody>${rows}</tbody><tfoot><tr><th>المجموع</th><th></th><th>${fmt(tIn)}</th>${r.wages ? '<th></th>' : ''}<th></th><th class="${tIn - tOut < 0 ? 'neg' : ''}">${fmt(tIn - tOut)}</th></tr></tfoot></table></div>
+        <p class="text-muted">الأجور المحسوبة: إيجار + رواتب الموظفين + نسب الأساتذة حتى شهر ${MONTHS[r.due - 1]}.</p></div>
+      <div id="archList"></div>`;
+  }
+
+  async drawReports() {
+    const r = this.reportData();
+    try {
+      await loadLib('chart');
+      const labels = r.months.map((x) => MONTHS[x.m - 1]);
+      this._charts.push(new window.Chart(document.getElementById('chIncome'), { type: 'bar',
+        data: { labels, datasets: [{ label: 'المحصّل', data: r.months.map((x) => x.inc), backgroundColor: 'rgba(16,185,129,.75)' },
+          { label: 'التكاليف', data: r.months.map((x) => x.out), backgroundColor: 'rgba(239,68,68,.75)' }] },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } } } }));
+      const sum = (k) => r.months.reduce((a, x) => a + x[k], 0);
+      const byCat = {};
+      this.expenses.forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + Number(e.amount); });
+      const parts = [['رواتب الموظفين', sum('staffC')], ['الإيجار', sum('rentC')], ['أجور الأساتذة', sum('teachC')], ...Object.entries(byCat)].filter(([, v]) => v > 0);
+      this._charts.push(new window.Chart(document.getElementById('chCosts'), { type: 'doughnut',
+        data: { labels: parts.map((x) => x[0]), datasets: [{ data: parts.map((x) => Math.round(x[1])),
+          backgroundColor: ['#3b82f6', '#8b5cf6', '#f59e0b', '#ef4444', '#10b981', '#ec4899', '#14b8a6', '#f97316', '#6366f1', '#84cc16'] }] },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } } }));
+    } catch (e) {
+      document.querySelectorAll('.chart-container').forEach((c) => { c.innerHTML += `<div class="text-muted">${esc(e.message)}</div>`; });
+    }
+    this.loadArchived();
+  }
+
+  async loadArchived() {
+    const box = document.getElementById('archList');
+    if (!box) return;
+    const { data, error } = await supabase.from('archived_reports').select('*').order('created_at', { ascending: false }).limit(12);
+    if (error || !data || !data.length) return;
+    box.innerHTML = `<div class="card"><h3>🗂️ التقارير المؤرشفة</h3><div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المحصّل</th><th>التكاليف</th><th>الصافي</th><th>الطلاب</th><th>أُرشف في</th></tr></thead><tbody>${
+      data.map((a) => `<tr><td>${MONTHS[a.period_month - 1]} ${a.school_year_start}</td><td>${fmt(a.total_income)}</td><td>${fmt(a.total_expenses)}</td><td>${fmt(a.net_profit)}</td><td>${a.students_count}</td><td>${esc(String(a.created_at).slice(0, 10))}</td></tr>`).join('')}</tbody></table></div></div>`;
+  }
+
+  async archiveMonth() {
+    const r = this.reportData(), x = r.months.find((y) => y.m === r.due);
+    if (!x) { alert('لا بيانات لهذا الشهر'); return; }
+    if (!confirm(`أرشفة تقرير شهر ${MONTHS[r.due - 1]}؟`)) return;
+    const deb = this.debtors();
+    const { error } = await supabase.from('archived_reports').insert({ period_month: r.due, school_year_start: this.settings.school_year_start,
+      total_income: x.inc, total_expenses: x.out, net_profit: x.inc - x.out,
+      students_count: this.students.filter((s) => s.is_active && !this.isExited(s)).length,
+      details: { due: x.dueM, staff: x.staffC, rent: x.rentC, teachers: x.teachC, other: x.oth, arrears: deb.reduce((a, d) => a + d.b, 0), debtors: deb.length }, created_by: this.userId });
+    if (error) { alert(error.message); return; }
+    this.switchSection('reports');
+  }
+
+  exportCsv() {
+    const r = this.reportData();
+    const head = ['الشهر', 'المستحق', 'المحصّل', ...(r.wages ? ['رواتب الموظفين', 'الإيجار', 'أجور الأساتذة'] : []), 'مصاريف أخرى', 'الصافي'];
+    const lines = [head, ...r.months.map((x) => [MONTHS[x.m - 1], Math.round(x.dueM), Math.round(x.inc), ...(r.wages ? [Math.round(x.staffC), Math.round(x.rentC), Math.round(x.teachC)] : []), Math.round(x.oth), Math.round(x.inc - x.out)])];
+    const csv = '\ufeff' + lines.map((l) => l.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'financial-report.csv'; a.click();
+  }
+
+  // ---------- الإعدادات ----------
+  render_settings() {
+    return `<div class="card"><h3>⚙️ الإعدادات</h3>
+      <div class="setting-item"><div><h4>الشهر الحالي للحساب</h4><p class="text-muted">يُحسب المستحق حتى هذا الشهر (حالياً: ${MONTHS[this.settings.due_month - 1]})</p></div>
+        ${this.can('admin') ? '<button class="btn btn-secondary" onclick="dashboardService.setDueMonth()">تغيير</button>' : ''}</div>
+      <div class="setting-item"><div><h4>رسائل الأولياء</h4><p class="text-muted">نص رسالة الغياب ورسالة المستحقات</p></div>
+        ${this.can('admin') ? '<button class="btn btn-secondary" onclick="dashboardService.editMessages()">تعديل</button>' : ''}</div>
+      <div class="setting-item"><div><h4>الإيجار الشهري</h4><p class="text-muted">${fmt(this.rentAt(this.settings.due_month))} دج</p></div></div>
+      <div class="setting-item"><div><h4>أسعار المستويات</h4><p class="text-muted">${this.levels.map((l) => `${esc(l.name)}: ${fmt(l.price)}${l.is_fixed ? ' (شامل)' : ''}`).join(' · ')}</p></div></div>
+      <div class="setting-item"><div><h4>التحقق بخطوتين</h4><p class="text-muted">إدارة حماية حسابك</p></div><a class="btn btn-primary" href="setup-2fa.html">إدارة</a></div>
+      <div class="setting-item"><div><h4>تغيير كلمة السر</h4><p class="text-muted">اختر كلمة سر قوية جديدة</p></div><button class="btn btn-secondary" onclick="dashboardService.changePassword()">تغيير</button></div>
+      <div class="setting-item"><div><h4>سجل الأحداث الأمنية</h4><p class="text-muted">آخر 10 أحداث على حسابك</p></div><button class="btn btn-secondary" onclick="dashboardService.viewSecurityLogs()">عرض</button></div>
+      <div id="settingsOut"></div></div>`;
+  }
+
+  // ---------- النوافذ ----------
+  modal(title, bodyHtml, onSubmit) {
+    const m = document.getElementById('modal');
+    m.innerHTML = `<div class="modal-back"><form class="modal-card" id="mForm"><h3>${esc(title)}</h3>${bodyHtml}
+      <div id="mErr" class="alert alert-danger" style="display:none"></div>
+      <div class="row"><button type="submit" class="btn btn-primary">حفظ</button><button type="button" class="btn btn-secondary" onclick="dashboardService.closeModal()">إلغاء</button></div></form></div>`;
+    document.getElementById('mForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target), f = Object.fromEntries(fd.entries());
+      f._subs = fd.getAll('sub');
+      try { await onSubmit(f); this.closeModal(); this.invalidate(); await this.switchSection(this.section); }
+      catch (err) { const el = document.getElementById('mErr'); el.textContent = err.message; el.style.display = 'block'; }
+    });
+  }
+  closeModal() { document.getElementById('modal').innerHTML = ''; }
+  field(name, label, type = 'text', extra = '') { return `<div class="form-group"><label>${label}</label><input class="form-control" name="${name}" type="${type}" ${extra}></div>`; }
+  area(name, label, value) { return `<div class="form-group"><label>${label}</label><textarea class="form-control" name="${name}" rows="3">${esc(value)}</textarea></div>`; }
+  monthSelect(name, selected, label) {
+    return `<div class="form-group"><label>${label}</label><select class="form-control" name="${name}">${MONTHS.map((t, i) => `<option value="${i + 1}" ${i + 1 === selected ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`;
+  }
+  levelSelect(sel) { return `<div class="form-group"><label>المستوى</label><select class="form-control" name="class_level" required>${this.levels.map((l) => `<option value="${esc(l.name)}" ${l.name === sel ? 'selected' : ''}>${esc(l.name)} — ${fmt(l.price)} دج${l.is_fixed ? ' (شامل)' : ''}</option>`).join('')}</select></div>`; }
+  subjectChecks(selected) { return `<div class="form-group"><label>المواد (للمستويات غير الشاملة)</label><div class="checks">${this.subjects.map((s) => `<label class="chk"><input type="checkbox" name="sub" value="${esc(s.name)}" ${selected.includes(s.name) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}</div></div>`; }
+  sessSelect(selected) {
+    const sn = this.settings.sessions_per_month;
+    return `<div class="form-group"><label>الحصص المحسوبة في شهر الدخول (من ${sn})</label><select class="form-control" name="join_sessions">${Array.from({ length: sn }, (_, i) => sn - i).map((n) => `<option value="${n}" ${n === selected ? 'selected' : ''}>${n}</option>`).join('')}</select></div>`;
+  }
+
+  addStudent() {
+    const sn = this.settings.sessions_per_month;
+    this.modal('إضافة طالب', [this.field('first_name', 'الاسم الكامل', 'text', 'required'), this.levelSelect(''), this.subjectChecks([]),
+      this.monthSelect('join_month', this.settings.due_month, 'شهر الدخول'), this.sessSelect(sn),
+      this.field('entry_date', 'تاريخ الدخول', 'date', `value="${todayStr()}"`), this.field('discount_percent', 'تخفيض %', 'number', 'min="0" max="100" step="1" value="0"'),
+      this.field('guardian_name', 'اسم الولي (اختياري)'), this.field('guardian_phone', 'هاتف الولي (اختياري)', 'tel')].join(''),
+    async (f) => {
+      const { data, error } = await supabase.from('students').insert({ first_name: f.first_name.trim(), last_name: '', class_level: f.class_level,
+        join_month: Number(f.join_month), join_sessions: Number(f.join_sessions), entry_date: f.entry_date || null, discount_percent: Number(f.discount_percent) || 0,
+        guardian_name: f.guardian_name.trim() || null, guardian_phone: f.guardian_phone.trim() || null }).select('id').single();
+      if (error) throw error;
+      if (f._subs.length) { const { error: e2 } = await supabase.from('student_subjects').insert(f._subs.map((subject) => ({ student_id: data.id, subject, has_own_start: false }))); if (e2) throw e2; }
+    });
+  }
+
+  editStudent(id) {
+    const s = this.students.find((x) => x.id === id);
+    if (!s) return;
+    const cur = (this._subs.get(id) || []).map((r) => r.subject);
+    this.modal('تعديل: ' + this.fullName(s), [this.field('first_name', 'الاسم الكامل', 'text', `required value="${esc(this.fullName(s))}"`), this.levelSelect(s.class_level), this.subjectChecks(cur),
+      this.monthSelect('join_month', s.join_month || 1, 'شهر الدخول'), this.sessSelect(s.join_sessions ?? this.settings.sessions_per_month),
+      this.field('discount_percent', 'تخفيض %', 'number', `min="0" max="100" step="1" value="${Number(s.discount_percent) || 0}"`),
+      this.field('guardian_name', 'اسم الولي', 'text', `value="${esc(s.guardian_name || '')}"`), this.field('guardian_phone', 'هاتف الولي', 'tel', `value="${esc(s.guardian_phone || '')}"`),
+      '<p class="text-muted">تنبيه: تغيير المستوى أو المواد أو شهر الدخول يعيد حساب كل الأشهر، بما فيها السابقة.</p>'].join(''),
+    async (f) => {
+      const { error } = await supabase.from('students').update({ first_name: f.first_name.trim(), last_name: '', class_level: f.class_level, join_month: Number(f.join_month),
+        join_sessions: Number(f.join_sessions), discount_percent: Number(f.discount_percent) || 0, guardian_name: f.guardian_name.trim() || null, guardian_phone: f.guardian_phone.trim() || null }).eq('id', id);
+      if (error) throw error;
+      const add = f._subs.filter((x) => !cur.includes(x)), rem = cur.filter((x) => !f._subs.includes(x));
+      if (rem.length) { const { error: e1 } = await supabase.from('student_subjects').delete().eq('student_id', id).in('subject', rem); if (e1) throw e1; }
+      if (add.length) { const { error: e2 } = await supabase.from('student_subjects').insert(add.map((subject) => ({ student_id: id, subject, has_own_start: false }))); if (e2) throw e2; }
+    });
+  }
+
+  exitChg(d) {
+    if (!d) return;
+    const sn = this.settings.sessions_per_month, dim = new Date(+d.slice(0, 4), +d.slice(5, 7), 0).getDate();
+    const v = Math.max(1, Math.min(sn, Math.round(sn * (+d.slice(8, 10)) / dim)));
+    const el = document.querySelector('#mForm [name=exit_sessions]');
+    if (el) el.value = String(v);
+  }
+
+  exitStudent(id) {
+    const s = this.students.find((x) => x.id === id);
+    if (!s) return;
+    const sn = this.settings.sessions_per_month, cur = s.exit_sessions ?? sn;
+    this.modal((s.exit_month ? 'تعديل توقف: ' : 'تسجيل توقف: ') + this.fullName(s),
+      `<div class="form-group"><label>تاريخ التوقف عن الدراسة</label><input class="form-control" type="date" name="exit_date" value="${esc(s.exit_date || '')}" onchange="dashboardService.exitChg(this.value)"></div>
+       <div class="form-group"><label>الحصص المدروسة في شهر التوقف (من ${sn})</label><select class="form-control" name="exit_sessions">${Array.from({ length: sn }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === cur ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+       <p class="text-muted">لا تُحتسب رسوم الأشهر بعد شهر التوقف. ${s.exit_month ? 'اترك التاريخ فارغاً ثم احفظ لإلغاء التوقف.' : ''}</p>`,
+    async (f) => {
+      const upd = f.exit_date ? { exit_date: f.exit_date, exit_month: monthIdx(f.exit_date), exit_sessions: Number(f.exit_sessions) } : { exit_date: null, exit_month: null, exit_sessions: null };
+      const { error } = await supabase.from('students').update(upd).eq('id', id);
       if (error) throw error;
     });
   }
 
   async toggleActive(id, active) {
     const { error } = await supabase.from('students').update({ is_active: active }).eq('id', id);
-    if (error) alert(error.message); else this.switchSection('students');
+    if (error) alert(error.message); else { this.invalidate(); this.switchSection('students'); }
   }
 
   addPayment() {
-    const opts = this.students.filter((s) => s.is_active).map((s) =>
-      `<option value="${s.id}">${esc(this.fullName(s))} — متبقٍّ ${fmt(this.balanceOf(s))}</option>`).join('');
+    const opts = this.students.filter((s) => s.is_active).map((s) => `<option value="${s.id}">${esc(this.fullName(s))} — متبقٍّ ${fmt(this.balanceOf(s))}</option>`).join('');
     this.modal('تسجيل دفعة', `<div class="form-group"><label>الطالب</label><select class="form-control" name="student_id" required>${opts}</select></div>` +
-      this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
-      this.monthSelect('period_month', this.settings.due_month, 'عن شهر') +
+      this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') + this.monthSelect('period_month', this.settings.due_month, 'عن شهر') +
       `<div class="form-group"><label>الطريقة</label><select class="form-control" name="payment_method"><option value="cash">نقداً</option><option value="check">صك</option><option value="transfer">تحويل</option></select></div>` +
       this.field('payment_date', 'تاريخ الاستلام', 'date', `value="${todayStr()}" required`) + this.field('receipt_number', 'رقم الوصل'),
     async (f) => {
-      const { error } = await supabase.from('payments').insert({
-        student_id: f.student_id, amount: Number(f.amount), payment_method: f.payment_method,
-        payment_date: f.payment_date, period_month: Number(f.period_month),
-        receipt_number: f.receipt_number.trim() || null, recorded_by: this.userId
-      });
-      if (error) throw error;
-    });
-  }
-
-  addExpense() {
-    this.modal('إضافة مصروف', this.field('category', 'البند', 'text', 'required') + this.field('description', 'الوصف') +
-      this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') + this.field('expense_date', 'التاريخ', 'date', `value="${todayStr()}" required`),
-    async (f) => {
-      const { error } = await supabase.from('expenses').insert({
-        category: f.category.trim(), description: f.description.trim() || null, amount: Number(f.amount),
-        expense_date: f.expense_date, recorded_by: this.userId
-      });
+      const { error } = await supabase.from('payments').insert({ student_id: f.student_id, amount: Number(f.amount), payment_method: f.payment_method, payment_date: f.payment_date,
+        period_month: Number(f.period_month), receipt_number: f.receipt_number.trim() || null, recorded_by: this.userId });
       if (error) throw error;
     });
   }
 
   setDueMonth() {
-    this.modal('الشهر الحالي للحساب', this.monthSelect('due_month', this.settings.due_month, 'احسب المستحق حتى شهر'),
-    async (f) => {
+    this.modal('الشهر الحالي للحساب', this.monthSelect('due_month', this.settings.due_month, 'احسب المستحق حتى شهر'), async (f) => {
       const { error } = await supabase.from('finance_settings').update({ due_month: Number(f.due_month), updated_at: new Date().toISOString() }).eq('id', 1);
       if (error) throw error;
     });
   }
 
   changePassword() {
-    this.modal('تغيير كلمة السر', this.field('pw', 'كلمة السر الجديدة', 'password', 'required autocomplete="new-password"') +
-      this.field('pw2', 'تأكيد كلمة السر', 'password', 'required autocomplete="new-password"'),
-    async (f) => {
-      if (f.pw !== f.pw2) throw new Error('كلمتا السر غير متطابقتين');
-      await authService.updatePassword(f.pw);
-      alert('تم تغيير كلمة السر');
-    });
+    this.modal('تغيير كلمة السر', this.field('pw', 'كلمة السر الجديدة', 'password', 'required autocomplete="new-password"') + this.field('pw2', 'تأكيد كلمة السر', 'password', 'required autocomplete="new-password"'),
+    async (f) => { if (f.pw !== f.pw2) throw new Error('كلمتا السر غير متطابقتين'); await authService.updatePassword(f.pw); alert('تم تغيير كلمة السر'); });
   }
 
   async viewSecurityLogs() {
     const out = document.getElementById('settingsOut');
-    const { data, error } = await supabase.from('security_logs').select('action,created_at')
-      .eq('user_id', this.userId).order('created_at', { ascending: false }).limit(10);
+    const { data, error } = await supabase.from('security_logs').select('action,created_at').eq('user_id', this.userId).order('created_at', { ascending: false }).limit(10);
     if (error) { out.innerHTML = `<div class="alert alert-danger">${esc(error.message)}</div>`; return; }
     out.innerHTML = `<div class="table-wrap"><table><thead><tr><th>الحدث</th><th>الوقت</th></tr></thead><tbody>${
-      (data || []).map((l) => `<tr><td>${esc(l.action)}</td><td>${esc(new Date(l.created_at).toLocaleString('ar-DZ'))}</td></tr>`).join('') ||
-      '<tr><td colspan="2" class="text-muted">لا أحداث</td></tr>'}</tbody></table></div>`;
+      (data || []).map((l) => `<tr><td>${esc(l.action)}</td><td>${esc(new Date(l.created_at).toLocaleString('ar-DZ'))}</td></tr>`).join('') || '<tr><td colspan="2" class="text-muted">لا أحداث</td></tr>'}</tbody></table></div>`;
   }
 }
 
 const dashboardService = new DashboardService();
-
-function handleLogout() {
-  if (confirm('هل تريد تسجيل الخروج؟')) authService.signOut();
-}
+function handleLogout() { if (confirm('هل تريد تسجيل الخروج؟')) authService.signOut(); }
 function goToProfile() { dashboardService.switchSection('settings'); }
