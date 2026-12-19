@@ -55,6 +55,7 @@ nav span{display:block;font-size:20px}
 <button data-t="set" onclick="go('set')"><span>⚙️</span>الإعدادات</button>
 </nav>
 <div id="modal"></div>
+<script src="sw-register.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="config.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -128,7 +129,7 @@ function impData(o){if(o&&typeof o.json=="string")try{o=JSON.parse(o.json)}catch
  if(!o||!Array.isArray(o.students))return toast("هذا الملف لا يحتوي بيانات التطبيق");
  form("استيراد البيانات",`<p>سيتم <b>استبدال</b> بيانات التطبيق الحالية بما يلي: <b>${o.students.length}</b> تلميذ، <b>${(o.teachers||[]).length}</b> أستاذ، <b>${(o.staff||[]).length}</b> موظف.</p>`,()=>{S=norm(o);cache();toast("تم الاستيراد")})}
 function expJson(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:"application/json"}));a.download="school-backup-"+today()+".json";a.click()}
-const VER="2026-12-14.1";
+const VER="2026-12-19.1";
 function hardRefresh(){const done=()=>location.reload();(navigator.serviceWorker?navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))):Promise.resolve()).then(()=>window.caches?caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k)))):0).then(done,done)}
 function logout(){clearInterval(pt);cl={ready:false,sess:null,school:null,ver:0,err:"",busy:false,e:""};localStorage.removeItem("sbSess");localStorage.removeItem(K);S=def();
  Promise.resolve(window.supabase&&supabase.auth?supabase.auth.signOut():0).catch(()=>{}).then(()=>location.replace("login.html"))}
@@ -385,5 +386,5 @@ async function exportX(){
  }catch(e){if(!e||e.code!=='declined')msg('تعذّر التصدير: '+esc(e&&e.message||''))}
 }
 render();route();addEventListener("hashchange",route);
-if("serviceWorker"in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
+/* تسجيل Service Worker صار في sw-register.js (مع تحديث تلقائي) */
 </script></body></html>
