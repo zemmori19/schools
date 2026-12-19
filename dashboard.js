@@ -675,6 +675,9 @@ class DashboardService {
     const r = this.reportData();
     try {
       await loadLib('chart');
+      const cs = getComputedStyle(document.body);
+      window.Chart.defaults.color = cs.color;
+      window.Chart.defaults.borderColor = document.documentElement.getAttribute('data-theme') === 'dark' ? '#2b3a55' : '#e5e7eb';
       const labels = r.months.map((x) => MONTHS[x.m - 1]);
       this._charts.push(new window.Chart(document.getElementById('chIncome'), { type: 'bar',
         data: { labels, datasets: [{ label: 'المحصّل', data: r.months.map((x) => x.inc), backgroundColor: 'rgba(16,185,129,.75)' },

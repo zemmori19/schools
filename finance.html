@@ -2,7 +2,8 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1f3a8a">
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
     script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com;
@@ -11,39 +12,43 @@
   ">
   <title>الإدارة المالية - مدرسة النور الخاصة</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
   <style>
     .topbar { display:flex; justify-content:space-between; align-items:center; gap:.75rem; flex-wrap:wrap; }
     .topbar h1 { font-size:1.2rem; }
     .actions { display:flex; gap:.5rem; flex-wrap:wrap; }
     .sidebar-nav { display:flex; gap:.5rem; overflow-x:auto; padding:.5rem 0; margin-bottom:1rem; }
-    .sidebar-link { display:flex; align-items:center; gap:.4rem; white-space:nowrap; padding:.5rem .9rem; border-radius:999px; background:#fff; color:var(--text); text-decoration:none; font-weight:600; box-shadow:var(--shadow); }
+    .sidebar-link { display:flex; align-items:center; gap:.4rem; white-space:nowrap; padding:.5rem .9rem; border-radius:999px; background:var(--card); color:var(--text); text-decoration:none; font-weight:600; box-shadow:var(--shadow); }
     .sidebar-link.active { background:var(--primary); color:#fff; }
     .stats-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:1rem; margin-bottom:1.5rem; }
-    .stat-card { display:flex; gap:.75rem; align-items:center; background:#fff; border-radius:var(--radius-lg); padding:1rem; box-shadow:var(--shadow); border-inline-start:5px solid var(--primary); }
+    .stat-card { display:flex; gap:.75rem; align-items:center; background:var(--card); border-radius:var(--radius-lg); padding:1rem; box-shadow:var(--shadow); border-inline-start:5px solid var(--primary); }
     .stat-green { border-color:var(--secondary); } .stat-orange { border-color:var(--warning); } .stat-red { border-color:var(--danger); }
     .stat-icon { font-size:1.8rem; } .stat-value { font-size:1.25rem; font-weight:700; } .stat-label { font-size:.8rem; color:var(--text-light); }
     .section-header { display:flex; justify-content:space-between; align-items:center; gap:.5rem; flex-wrap:wrap; margin-bottom:1rem; }
     .table-wrap { overflow-x:auto; }
     table { width:100%; border-collapse:collapse; font-size:.9rem; }
     th, td { padding:.55rem .7rem; border-bottom:1px solid var(--border); text-align:right; }
-    th { background:var(--background); white-space:nowrap; }
+    th { background:var(--background); white-space:nowrap; position:sticky; top:0; }
+    tbody tr:hover { background:rgba(59,130,246,.07); }
     tr.muted { opacity:.55; }
     .neg { color:var(--danger); font-weight:600; }
     .text-muted { color:var(--text-light); font-size:.85rem; }
     .btn-secondary { background:#e5e7eb; color:var(--text); }
-    .btn-sm { padding:.25rem .6rem; border:1px solid var(--border); border-radius:6px; background:#fff; cursor:pointer; font-size:.8rem; color:var(--text); text-decoration:none; display:inline-block; }
+    [data-theme=dark] .btn-secondary { background:#2b3a55; }
+    .btn-sm { padding:.25rem .6rem; border:1px solid var(--border); border-radius:6px; background:var(--card); cursor:pointer; font-size:.8rem; color:var(--text); text-decoration:none; display:inline-block; }
     .setting-item { display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:.9rem 0; border-bottom:1px solid var(--border); }
-    .row { display:flex; gap:.5rem; margin-top:1rem; }
-    .modal-back { position:fixed; inset:0; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:1rem; z-index:50; }
-    .modal-card { background:#fff; border-radius:var(--radius-lg); padding:1.5rem; width:100%; max-width:460px; max-height:90vh; overflow-y:auto; }
+    .row { display:flex; gap:.5rem; margin-top:1rem; flex-wrap:wrap; }
+    .modal-back { position:fixed; inset:0; background:rgba(0,0,0,.55); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; padding:1rem; z-index:50; }
+    .modal-card { background:var(--card); border-radius:var(--radius-lg); padding:1.5rem; width:100%; max-width:460px; max-height:90vh; overflow-y:auto; }
     .modal-card h3 { margin-bottom:1rem; }
     .modal-card .form-group { margin-bottom:.9rem; }
     .nowrap { white-space:nowrap; }
     .badge { display:inline-block; padding:.1rem .6rem; border-radius:999px; background:#dbeafe; color:#1e40af; font-size:.8rem; }
+    [data-theme=dark] .badge { background:#1e3a8a; color:#bfdbfe; }
     .pbar { display:inline-block; vertical-align:middle; width:80px; height:8px; background:var(--border); border-radius:4px; overflow:hidden; margin-inline-end:.4rem; }
     .pbar span { display:block; height:100%; background:var(--primary); }
     .charts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:1rem; margin:1rem 0; }
-    .chart-container { background:#fff; border:1px solid var(--border); border-radius:var(--radius); padding:1rem; height:320px; }
+    .chart-container { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:1rem; height:320px; }
     .chart-container canvas { max-height:260px !important; }
     .qr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
     .qc { background:#fff; color:#000; border:1px solid var(--border); border-radius:10px; padding:8px; text-align:center; break-inside:avoid; }
@@ -82,6 +87,7 @@
   <div id="modal"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="sw-register.js"></script>
   <script src="config.js"></script>
   <script src="security.js"></script>
   <script src="auth.js"></script>
