@@ -25,6 +25,12 @@ const loadLib = (key) => _libs[key] || (_libs[key] = new Promise((resolve, rejec
   document.head.appendChild(el);
 }));
 const EXPENSE_CATEGORIES = ['كهرباء وماء', 'إنترنت وهاتف', 'صيانة', 'مستلزمات مكتبية', 'مواصلات', 'تأمين', 'تسويق وإعلان', 'نظافة', 'أخرى'];
+const ROLE_AR = { admin: 'مدير', accountant: 'محاسب', staff: 'موظف' };
+// بطاقات QR (القديمة والجديدة) تفتح التطبيق على #att-CODE: نحفظ الرمز لمعالجته بعد تسجيل الدخول
+try { if (location.hash.startsWith('#att-')) sessionStorage.setItem('pendingAtt', location.hash.slice(5)); } catch (e) { /* ignore */ }
+// تغيير قيمة بتاريخ سريان: من الشهر 1 تُستبدل القيمة الأساسية، وإلا تُضاف إلى السجل
+const histPatch = (base, hist, val, fromMonth) => (Number(fromMonth) <= 1
+  ? { base: val, hist: hist || [] } : { base, hist: [...(hist || []), { m: Number(fromMonth), a: val }] });
 const fillTpl = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
 class DashboardService {
@@ -69,7 +75,9 @@ class DashboardService {
       }
       this.renderSidebar();
       await this.switchSection('home');
-      if (location.hash.startsWith('#att-')) this.handleScanHash(location.hash.slice(5));
+      let code = null;
+      try { code = sessionStorage.getItem('pendingAtt'); sessionStorage.removeItem('pendingAtt'); } catch (e) { /* ignore */ }
+      if (code) this.handleScanHash(code);
     } catch (error) {
       console.error('Dashboard init error:', error);
       this.showError('حدث خطأ في تحميل لوحة التحكم: ' + error.message);
@@ -337,11 +345,11 @@ class DashboardService {
     const all = [...this.payments].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     const rows = all.slice(0, this.limits.payments).map((p) =>
       `<tr><td>${esc(p.period_month ? MONTHS[p.period_month - 1] : '')}</td><td>${esc(this.studentName(p.student_id))}</td>
-      <td>${fmt(p.amount)}</td><td>${({ cash: 'نقداً', check: 'صك', transfer: 'تحويل' })[p.payment_method] || ''}</td><td>${esc(p.receipt_number)}</td></tr>`).join('');
+      <td>${fmt(p.amount)}</td><td>${({ cash: 'نقداً', check: 'صك', transfer: 'تحويل' })[p.payment_method] || ''}</td><td>${esc(p.receipt_number)}</td><td>${this.can('admin') ? `<button class="btn-sm" onclick="dashboardService.deletePayment('${p.id}')" title="حذف">🗑️</button>` : ''}</td></tr>`).join('');
     return `<div class="card"><div class="section-header"><h3>💰 الدفعات (${all.length})</h3>
       ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addPayment()">+ تسجيل دفعة</button>' : ''}</div>
-      <div class="table-wrap"><table><thead><tr><th>عن شهر</th><th>الطالب</th><th>المبلغ</th><th>الطريقة</th><th>الوصل</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="5" class="text-muted">لا توجد دفعات</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>عن شهر</th><th>الطالب</th><th>المبلغ</th><th>الطريقة</th><th>الوصل</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="text-muted">لا توجد دفعات</td></tr>'}</tbody></table></div>
       ${all.length > this.limits.payments ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.more(\'payments\')">عرض المزيد</button>' : ''}</div>`;
   }
   more(key) { this.limits[key] += 100; this.switchSection(this.section); }
@@ -500,7 +508,7 @@ class DashboardService {
   // ---------- بطاقات QR ----------
   qrPayload(s) {
     const base = location.origin + location.pathname.replace(/[^/]*$/, '');
-    return base + 'finance.html#att-' + (s.legacy_id || s.id);
+    return base + 'index.html#att-' + (s.legacy_id || s.id);
   }
   render_qr() {
     return `<div class="card"><div class="section-header"><h3>🔳 بطاقات QR للحضور</h3>
@@ -578,7 +586,8 @@ class DashboardService {
     };
     const head = '<thead><tr><th>الاسم</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead>';
     const T = this.teachers(), F = this.staffList();
-    return `<div class="card"><h3>👩‍🏫 الأساتذة (${T.length})</h3><p class="text-muted">النسبة من رسوم المادة ${this.settings.calc_basis === 'due' ? 'المستحقة' : 'المدفوعة'}. اضغط على الاسم لعرض التفاصيل وتسجيل دفعة.</p>
+    const addBtns = this.can('admin') ? `<div class="row noprint"><button class="btn btn-primary" onclick="dashboardService.addPayee('teacher')">+ أستاذ</button><button class="btn btn-primary" onclick="dashboardService.addPayee('staff')">+ موظف</button></div>` : '';
+    return `${addBtns}<div class="card"><h3>👩‍🏫 الأساتذة (${T.length})</h3><p class="text-muted">النسبة من رسوم المادة ${this.settings.calc_basis === 'due' ? 'المستحقة' : 'المدفوعة'}. اضغط على الاسم لعرض التفاصيل وتسجيل دفعة.</p>
       <div class="table-wrap"><table>${head}<tbody>${T.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد أساتذة</td></tr>'}</tbody></table></div></div>
       <div class="card"><h3>🧑‍💼 الموظفون (${F.length})</h3><div class="table-wrap"><table>${head}<tbody>${F.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد موظفون</td></tr>'}</tbody></table></div></div>
       <div class="card"><h3>🏢 الإيجار</h3><p>الإيجار الشهري: <b>${fmt(this.rentAt(this.settings.due_month))}</b> دج &nbsp;·&nbsp; مجموع الثوابت لشهر ${MONTHS[this.settings.due_month - 1]}: <b>${fmt(this.fixedCost(this.settings.due_month))}</b> دج</p></div>`;
@@ -595,6 +604,7 @@ class DashboardService {
     const hist = this.wagePays.filter((w) => w.payee_id === id).sort((a, b) => String(a.paid_on).localeCompare(String(b.paid_on)));
     const body = `<div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="4" class="text-muted">لا مستحقات</td></tr>'}</tbody></table></div>
       <p class="text-muted" style="margin:.6rem 0">الدفعات: ${hist.map((w) => `${esc(w.paid_on)} (${MONTHS[w.period_month - 1]}): ${fmt(w.amount)}`).join(' · ') || 'لا توجد'}</p>
+      ${this.can('admin') ? `<button type="button" class="btn-sm" onclick="dashboardService.editPayee('${id}')">✏️ تعديل بيانات ${p.kind === 'teacher' ? 'الأستاذ' : 'الموظف'}</button>` : ''}
       <h4 style="margin:.8rem 0 .4rem">تسجيل دفعة جديدة</h4>` +
       this.monthSelect('period_month', this.settings.due_month, 'عن شهر') + this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
       this.field('paid_on', 'تاريخ الدفع', 'date', `value="${todayStr()}" required`);
@@ -731,17 +741,176 @@ class DashboardService {
 
   // ---------- الإعدادات ----------
   render_settings() {
+    const adm = this.can('admin'), wr = this.can('write');
+    const lv = this.levels.map((l, i) => `<tr><td>${esc(l.name)}</td><td>${fmt(l.price)}</td><td>${l.is_fixed ? 'شامل' : 'لكل مادة'}</td><td>${adm ? `<button class="btn-sm" onclick="dashboardService.editLevel(${i})">✏️</button>` : ''}</td></tr>`).join('');
+    const sb = this.subjects.map((x, i) => `<tr><td>${esc(x.name)}</td><td>${x.teacher_pct ?? '—'}%</td><td>${adm ? `<button class="btn-sm" onclick="dashboardService.editSubject(${i})">✏️</button>` : ''}</td></tr>`).join('');
+    const row = (t, d, btn) => `<div class="setting-item"><div><h4>${t}</h4><p class="text-muted">${d}</p></div>${btn || ''}</div>`;
+    const b = (label, fn, cls = 'btn-secondary') => `<button class="btn ${cls}" onclick="dashboardService.${fn}">${label}</button>`;
     return `<div class="card"><h3>⚙️ الإعدادات</h3>
-      <div class="setting-item"><div><h4>الشهر الحالي للحساب</h4><p class="text-muted">يُحسب المستحق حتى هذا الشهر (حالياً: ${MONTHS[this.settings.due_month - 1]})</p></div>
-        ${this.can('admin') ? '<button class="btn btn-secondary" onclick="dashboardService.setDueMonth()">تغيير</button>' : ''}</div>
-      <div class="setting-item"><div><h4>رسائل الأولياء</h4><p class="text-muted">نص رسالة الغياب ورسالة المستحقات</p></div>
-        ${this.can('admin') ? '<button class="btn btn-secondary" onclick="dashboardService.editMessages()">تعديل</button>' : ''}</div>
-      <div class="setting-item"><div><h4>الإيجار الشهري</h4><p class="text-muted">${fmt(this.rentAt(this.settings.due_month))} دج</p></div></div>
-      <div class="setting-item"><div><h4>أسعار المستويات</h4><p class="text-muted">${this.levels.map((l) => `${esc(l.name)}: ${fmt(l.price)}${l.is_fixed ? ' (شامل)' : ''}`).join(' · ')}</p></div></div>
-      <div class="setting-item"><div><h4>التحقق بخطوتين</h4><p class="text-muted">إدارة حماية حسابك</p></div><a class="btn btn-primary" href="setup-2fa.html">إدارة</a></div>
-      <div class="setting-item"><div><h4>تغيير كلمة السر</h4><p class="text-muted">اختر كلمة سر قوية جديدة</p></div><button class="btn btn-secondary" onclick="dashboardService.changePassword()">تغيير</button></div>
-      <div class="setting-item"><div><h4>سجل الأحداث الأمنية</h4><p class="text-muted">آخر 10 أحداث على حسابك</p></div><button class="btn btn-secondary" onclick="dashboardService.viewSecurityLogs()">عرض</button></div>
+      ${row('الشهر الحالي للحساب', `يُحسب المستحق حتى ${MONTHS[this.settings.due_month - 1]}`, adm ? b('تغيير', 'setDueMonth()') : '')}
+      ${row('الإيجار الشهري', `${fmt(this.rentAt(this.settings.due_month))} دج`, adm ? b('تغيير', 'setRent()') : '')}
+      ${row('أساس حساب أجر الأستاذ', this.settings.calc_basis === 'due' ? 'من الرسوم المستحقة' : 'من الرسوم المدفوعة', adm ? b('تغيير', 'setBasis()') : '')}
+      ${row('رسائل الأولياء', 'نص رسالة الغياب ورسالة المستحقات', adm ? b('تعديل', 'editMessages()') : '')}</div>
+      <div class="card"><div class="section-header"><h3>🎓 المستويات والأسعار</h3>${adm ? b('+ مستوى', 'addLevel()', 'btn-primary') : ''}</div>
+        <div class="table-wrap"><table><thead><tr><th>المستوى</th><th>السعر الشهري</th><th>الحساب</th><th></th></tr></thead><tbody>${lv}</tbody></table></div>
+        <p class="text-muted">تغيير السعر يطبَّق على كل الأشهر (لا يوجد سجل أسعار).</p></div>
+      <div class="card"><div class="section-header"><h3>📚 المواد</h3>${adm ? b('+ مادة', 'addSubject()', 'btn-primary') : ''}</div>
+        <div class="table-wrap"><table><thead><tr><th>المادة</th><th>نسبة الأستاذ الافتراضية</th><th></th></tr></thead><tbody>${sb}</tbody></table></div></div>
+      <div class="card"><h3>🛡️ الأمان والبيانات</h3>
+      ${adm ? row('المستخدمون والأدوار', 'من يدخل ومن يملك أي صلاحية', b('إدارة', 'manageUsers()')) : ''}
+      ${wr ? row('نسخة احتياطية', 'تنزيل كل بياناتك في ملف JSON واحد (احتفظ به في مكان آمن)', b('⬇️ تنزيل', 'exportBackup()')) : ''}
+      ${row('التحقق بخطوتين', 'إدارة حماية حسابك', '<a class="btn btn-primary" href="setup-2fa.html">إدارة</a>')}
+      ${row('تغيير كلمة السر', 'اختر كلمة سر قوية جديدة', b('تغيير', 'changePassword()'))}
+      ${row('سجل الأحداث الأمنية', 'آخر 10 أحداث على حسابك', b('عرض', 'viewSecurityLogs()'))}
+      ${adm ? row('لوحة سجل الأمان الكاملة', 'كل أحداث الدخول (للمدير)', '<a class="btn btn-secondary" href="dashboard.html">فتح</a>') : ''}
+      ${adm ? row('النسخة القديمة (أرشيف)', 'تطبيق المدرسة السابق، للاطلاع فقط ولا تُدخل فيه بيانات جديدة', '<a class="btn btn-secondary" href="legacy.html">فتح</a>') : ''}
       <div id="settingsOut"></div></div>`;
+  }
+
+  // ---------- إدارة الإعدادات (للمدير) ----------
+  editLevel(i) {
+    const l = this.levels[i];
+    this.modal('تعديل مستوى: ' + l.name, this.field('price', 'السعر الشهري (دج)', 'number', `required min="0" step="1" value="${Number(l.price)}"`) +
+      `<div class="form-group"><label>طريقة الحساب</label><select class="form-control" name="is_fixed"><option value="0" ${l.is_fixed ? '' : 'selected'}>لكل مادة على حدة</option><option value="1" ${l.is_fixed ? 'selected' : ''}>مبلغ شامل لكل المواد</option></select></div>` +
+      '<p class="text-muted">يُطبَّق على كل الأشهر، بما فيها السابقة.</p>',
+    async (f) => {
+      const { error } = await supabase.from('fee_levels').update({ price: Number(f.price), is_fixed: f.is_fixed === '1' }).eq('name', l.name);
+      if (error) throw error;
+    });
+  }
+  addLevel() {
+    this.modal('إضافة مستوى', this.field('name', 'اسم المستوى', 'text', 'required') + this.field('price', 'السعر الشهري (دج)', 'number', 'required min="0" step="1"') +
+      '<div class="form-group"><label>طريقة الحساب</label><select class="form-control" name="is_fixed"><option value="0">لكل مادة على حدة</option><option value="1">مبلغ شامل لكل المواد</option></select></div>',
+    async (f) => {
+      const { error } = await supabase.from('fee_levels').insert({ name: f.name.trim(), price: Number(f.price), is_fixed: f.is_fixed === '1',
+        sort_order: Math.max(0, ...this.levels.map((x) => x.sort_order || 0)) + 1 });
+      if (error) throw error;
+    });
+  }
+  editSubject(i) {
+    const x = this.subjects[i];
+    this.modal('نسبة الأستاذ الافتراضية: ' + x.name, this.field('teacher_pct', 'النسبة % من رسوم المادة', 'number', `min="0" max="100" step="1" value="${x.teacher_pct ?? 0}"`),
+    async (f) => {
+      const { error } = await supabase.from('fee_subjects').update({ teacher_pct: Number(f.teacher_pct) }).eq('name', x.name);
+      if (error) throw error;
+    });
+  }
+  addSubject() {
+    this.modal('إضافة مادة', this.field('name', 'اسم المادة', 'text', 'required') + this.field('teacher_pct', 'نسبة الأستاذ الافتراضية %', 'number', 'min="0" max="100" step="1" value="0"'),
+    async (f) => {
+      const { error } = await supabase.from('fee_subjects').insert({ name: f.name.trim(), teacher_pct: Number(f.teacher_pct) || 0,
+        sort_order: Math.max(0, ...this.subjects.map((x) => x.sort_order || 0)) + 1 });
+      if (error) throw error;
+    });
+  }
+  setRent() {
+    this.modal('الإيجار الشهري', this.field('amount', 'المبلغ الجديد (دج)', 'number', `required min="0" step="1" value="${Number(this.settings.rent) || 0}"`) +
+      this.monthSelect('from_month', this.settings.due_month, 'ابتداءً من شهر') + '<p class="text-muted">الأشهر السابقة تبقى بقيمتها القديمة.</p>',
+    async (f) => {
+      const r = histPatch(this.settings.rent, this.settings.rent_history, Number(f.amount), f.from_month);
+      const { error } = await supabase.from('finance_settings').update({ rent: r.base, rent_history: r.hist, updated_at: new Date().toISOString() }).eq('id', 1);
+      if (error) throw error;
+    });
+  }
+  setBasis() {
+    this.modal('أساس حساب أجر الأستاذ', `<div class="form-group"><label>تُحسب نسبة الأستاذ من</label><select class="form-control" name="calc_basis">
+      <option value="due" ${this.settings.calc_basis === 'due' ? 'selected' : ''}>الرسوم المستحقة</option><option value="paid" ${this.settings.calc_basis === 'paid' ? 'selected' : ''}>الرسوم المدفوعة فعلاً</option></select></div>`,
+    async (f) => {
+      const { error } = await supabase.from('finance_settings').update({ calc_basis: f.calc_basis, updated_at: new Date().toISOString() }).eq('id', 1);
+      if (error) throw error;
+    });
+  }
+
+  // ---------- الأساتذة والموظفون ----------
+  subjectOptions(sel) { return this.subjects.map((x) => `<option value="${esc(x.name)}" ${x.name === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join(''); }
+  levelOptions(sel) { return `<option value="">كل المستويات</option>` + this.levels.map((l) => `<option value="${esc(l.name)}" ${l.name === sel ? 'selected' : ''}>${esc(l.name)}</option>`).join(''); }
+
+  addPayee(kind) {
+    const t = kind === 'teacher';
+    this.modal(t ? 'إضافة أستاذ' : 'إضافة موظف', this.field('name', 'الاسم', 'text', 'required') +
+      (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions('')}</select></div>
+            <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions('')}</select></div>` +
+           this.field('pct', 'نسبته % (اتركه فارغاً لنسبة المادة الافتراضية)', 'number', 'min="0" max="100" step="1"')
+         : this.field('salary', 'الراتب الشهري (دج)', 'number', 'required min="0" step="1"')),
+    async (f) => {
+      const row = { legacy_id: 'n-' + Math.random().toString(36).slice(2, 10), kind, name: f.name.trim() };
+      if (t) Object.assign(row, { subject: f.subject, level: f.level || null, pct: f.pct === '' ? null : Number(f.pct) });
+      else row.base_amount = Number(f.salary) || 0;
+      const { error } = await supabase.from('payees').insert(row);
+      if (error) throw error;
+    });
+  }
+
+  editPayee(id) {
+    const p = this.payees.find((x) => x.id === id);
+    if (!p) return;
+    const t = p.kind === 'teacher', m = this.settings.due_month;
+    const cur = t ? (this.pcAt(p, m, this.subjects.find((x) => x.name === p.subject))) : this.salAt(p, m);
+    this.modal('تعديل: ' + p.name, this.field('name', 'الاسم', 'text', `required value="${esc(p.name)}"`) +
+      (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions(p.subject)}</select></div>
+            <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions(p.level)}</select></div>`
+         : '') +
+      this.field('new_val', t ? `نسبة جديدة % (الحالية ${cur}%)` : `راتب جديد (الحالي ${fmt(cur)} دج)`, 'number', 'min="0" step="1" placeholder="اتركه فارغاً بلا تغيير"') +
+      this.monthSelect('from_month', m, 'يسري ابتداءً من شهر') +
+      `<div class="row"><button type="button" class="btn-sm" onclick="dashboardService.deletePayee('${id}')">🗑️ حذف (إن لم تكن له دفعات)</button></div>`,
+    async (f) => {
+      const upd = { name: f.name.trim() };
+      if (t) { upd.subject = f.subject; upd.level = f.level || null; }
+      if (f.new_val !== '') {
+        const v = Number(f.new_val);
+        if (t) { const r = histPatch(p.pct, p.pct_history, v, f.from_month); upd.pct = r.base; upd.pct_history = r.hist; }
+        else { const r = histPatch(p.base_amount, p.amount_history, v, f.from_month); upd.base_amount = r.base; upd.amount_history = r.hist; }
+      }
+      const { error } = await supabase.from('payees').update(upd).eq('id', id);
+      if (error) throw error;
+    });
+  }
+
+  async deletePayee(id) {
+    const p = this.payees.find((x) => x.id === id);
+    if (!p || !confirm('حذف ' + p.name + ' نهائياً؟')) return;
+    const { error } = await supabase.from('payees').delete().eq('id', id);
+    if (error) { alert('تعذّر الحذف: له دفعات مسجّلة. يمكنك تعديل بياناته بدل حذفه.'); return; }
+    this.closeModal(); this.invalidate(); this.switchSection('wages');
+  }
+
+  async deletePayment(id) {
+    const p = this.payments.find((x) => x.id === id);
+    if (!p || !confirm(`حذف دفعة ${fmt(p.amount)} دج للطالب ${this.studentName(p.student_id)}؟`)) return;
+    const { error } = await supabase.from('payments').delete().eq('id', id);
+    if (error) { alert(error.message); return; }
+    await authService.logSecurityEvent('PAYMENT_DELETED', { payment_id: id, student_id: p.student_id, amount: Number(p.amount), period_month: p.period_month });
+    this.invalidate(); this.switchSection('payments');
+  }
+
+  // ---------- المستخدمون والأدوار ----------
+  async manageUsers() {
+    const { data, error } = await supabase.rpc('admin_list_users');
+    if (error) { alert(error.message); return; }
+    document.getElementById('modal').innerHTML = `<div class="modal-back"><div class="modal-card"><h3>👥 المستخدمون والأدوار</h3>${
+      data.map((u) => `<div class="setting-item"><div><b>${esc(u.email)}</b><div class="text-muted">آخر دخول: ${u.last_sign_in_at ? esc(String(u.last_sign_in_at).slice(0, 10)) : '—'}</div></div>
+        <div class="checks" style="grid-template-columns:1fr">${Object.keys(ROLE_AR).map((r) => `<label class="chk"><input type="checkbox" ${u.roles.includes(r) ? 'checked' : ''} onchange="dashboardService.toggleRole('${u.id}','${r}',this)"> ${ROLE_AR[r]}</label>`).join('')}</div></div>`).join('')}
+      <p class="text-muted">لإضافة مستخدم: ينشئ حسابه من register.html (أو تنشئه من Supabase ← Authentication ← Users)، ثم تمنحه دوراً هنا. بلا دور لا يرى أي بيانات.</p>
+      <div class="row"><button class="btn btn-secondary" onclick="dashboardService.closeModal()">إغلاق</button></div></div></div>`;
+  }
+  async toggleRole(uid, role, el) {
+    const { error } = await supabase.rpc('admin_set_role', { p_user: uid, p_role: role, p_enable: el.checked });
+    if (error) { el.checked = !el.checked; alert(error.message.includes('own admin') ? 'لا يمكنك سحب دور المدير من نفسك.' : error.message); }
+  }
+
+  // ---------- نسخة احتياطية ----------
+  async exportBackup() {
+    try {
+      const get = (t, o) => this.fetchAll(t, o, true);
+      const [students, student_subjects, payments, expenses, payees, wage_payments, student_attendance, fee_levels, fee_subjects, settings] = await Promise.all([
+        get('students', 'created_at'), get('student_subjects', 'created_at'), get('payments', 'created_at'), get('expenses', 'created_at'), get('payees', 'created_at'),
+        get('wage_payments', 'created_at'), get('student_attendance', 'created_at'), get('fee_levels', 'sort_order'), get('fee_subjects', 'sort_order'), get('finance_settings', 'id')]);
+      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), app: 'school-finance', students, student_subjects, payments, expenses, payees,
+        wage_payments, student_attendance, fee_levels, fee_subjects, finance_settings: settings }, null, 1)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `school-backup-${todayStr()}.json`; a.click();
+      authService.logSecurityEvent('BACKUP_EXPORTED', { students: students.length, payments: payments.length });
+    } catch (e) { alert('تعذّر إنشاء النسخة: ' + e.message); }
   }
 
   // ---------- النوافذ ----------

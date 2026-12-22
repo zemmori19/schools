@@ -1,19 +1,71 @@
-const V="school-v3";
-const SHELL=["./","./index.html","./manifest.webmanifest","./config.js","./icon-192.png","./icon-512.png"];
-const LIBS=["https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",
- "https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js",
- "https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"];
-self.addEventListener("install",e=>{e.waitUntil((async()=>{const c=await caches.open(V);
- await Promise.all(SHELL.map(async u=>{try{await c.put(u,await fetch(u,{cache:"reload"}))}catch(_){}}));
- await Promise.all(LIBS.map(async u=>{try{await c.put(u,await fetch(u,{mode:"no-cors"}))}catch(_){}}));
- self.skipWaiting()})())});
-self.addEventListener("activate",e=>{e.waitUntil((async()=>{for(const k of await caches.keys())if(k!==V)await caches.delete(k);await clients.claim()})())});
-// ملفات التطبيق: الشبكة أولاً (تحديث فوري)، والنسخة المحفوظة عند انقطاع الإنترنت. المكتبات الخارجية: من الذاكرة أولاً.
-self.addEventListener("fetch",e=>{const r=e.request,u=new URL(r.url);if(r.method!=="GET")return;
- if(u.hostname.endsWith(".supabase.co"))return;
- e.respondWith((async()=>{const c=await caches.open(V);
-  if(u.origin===location.origin){
-   try{const res=await fetch(r,{cache:"no-store"});if(res&&res.ok)c.put(r,res.clone());return res}
-   catch(_){return(await c.match(r,{ignoreSearch:true}))||(r.mode==="navigate"?await c.match("./index.html"):null)||Response.error()}}
-  const hit=await c.match(r);if(hit)return hit;
-  try{const res=await fetch(r);if(res&&(res.ok||res.type==="opaque"))c.put(r,res.clone());return res}catch(_){return Response.error()}})())});
+// ============================================
+// Service Worker - تسيير المدرسة
+// يتحدّث تلقائياً: الصفحات والسكربتات تُجلب من الشبكة أولاً (مع نسخة احتياطية للعمل دون إنترنت)
+// غيّر VERSION عند كل إصدار لتنظيف الذاكرة المؤقتة القديمة
+// ============================================
+const VERSION = '2026-12-22.1';
+const CACHE = 'school-' + VERSION;
+const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'config.js', 'security.js', 'auth.js', 'dashboard.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    // لا يفشل التثبيت إن غاب ملف واحد
+    await Promise.all(SHELL.map((u) => cache.add(new Request(u, { cache: 'reload' })).catch(() => {})));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'SKIP_WAITING') self.skipWaiting();
+});
+
+function fetchFresh(req, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  // no-cache: يتحقق من الخادم حتى لو ظنّ المتصفح أن النسخة ما زالت صالحة (GitHub Pages يخزّن 10 دقائق)
+  return fetch(req.url, { cache: 'no-cache', credentials: 'same-origin', signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
+async function networkFirst(req) {
+  const cache = await caches.open(CACHE);
+  try {
+    const res = await fetchFresh(req, 6000);
+    if (res && res.ok) cache.put(req, res.clone());
+    return res;
+  } catch (err) {
+    const hit = await cache.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    const path = new URL(req.url).pathname;
+    if (req.mode === 'navigate' && (path.endsWith('/') || path.endsWith('/index.html'))) {
+      const shell = await cache.match('index.html');
+      if (shell) return shell;
+    }
+    throw err;
+  }
+}
+
+async function staleWhileRevalidate(req) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(req);
+  const net = fetch(req).then((res) => { if (res && res.ok) cache.put(req, res.clone()); return res; }).catch(() => null);
+  return hit || (await net) || Response.error();
+}
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return; // Supabase وCDN: لا نتدخل أبداً
+  const isCode = req.mode === 'navigate' || ['document', 'script', 'style', 'manifest'].includes(req.destination) ||
+    /\.(html|js|css|json|webmanifest)$/.test(url.pathname) || url.pathname.endsWith('/');
+  event.respondWith(isCode ? networkFirst(req) : staleWhileRevalidate(req));
+});
