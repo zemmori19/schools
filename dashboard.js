@@ -45,6 +45,8 @@ class DashboardService {
     this._pay = new Map(); this._subs = new Map(); this._spay = new Map();
     this._cacheAt = 0;
     this.expMonth = 'all';
+    this.stuView = 'subject';        // عرض الطلاب: حسب المادة (قوائم منسدلة) أو قائمة واحدة
+    this.openGroups = new Set();
     this.limits = { payments: 100, expenses: 100 };
     this._charts = [];
     this.scan = { on: false, stream: null, last: '', lastT: 0 };
@@ -318,27 +320,89 @@ class DashboardService {
       <p class="text-muted">يُحسب لكل مادة على حدة، وبحسب الحصص من تاريخ دخول الطالب (${this.settings.sessions_per_month} حصص في الشهر).</p></div>`;
   }
 
-  render_students() {
+  stuActions(s) {
+    if (!this.can('write')) return '';
+    return `<button class="btn-sm" title="تعديل" onclick="dashboardService.editStudent('${s.id}')">✏️</button>
+      <button class="btn-sm" title="توقف" onclick="dashboardService.exitStudent('${s.id}')">🚪</button>
+      <button class="btn-sm" onclick="dashboardService.toggleActive('${s.id}',${!s.is_active})">${s.is_active ? 'أرشفة' : 'تفعيل'}</button>`;
+  }
+  stuName(s) {
+    return `${esc(this.fullName(s))}${s.exit_month ? ` <span class="text-muted">(${this.isExited(s) ? 'متوقف' : 'سيتوقف'} ${esc(s.exit_date || MONTHS[s.exit_month - 1])})</span>` : ''}`;
+  }
+  stuMuted(s) { return this.isExited(s) || !s.is_active ? 'muted' : ''; }
+
+  // مجموعة لكل مادة، ثم «شامل»، ثم من لا مادة له
+  studentGroups() {
+    const fixed = (s) => { const l = this.levelOf(s); return !!(l && l.is_fixed); };
+    const groups = this.subjects.map((x) => ({ key: x.name, title: x.name,
+      list: this.students.filter((s) => !fixed(s) && (this._subs.get(s.id) || []).some((r) => r.subject === x.name)) }));
+    groups.push({ key: '__fixed', title: 'التحضيري (شامل)', list: this.students.filter(fixed) });
+    groups.push({ key: '__none', title: 'بدون مادة', list: this.students.filter((s) => !fixed(s) && !(this._subs.get(s.id) || []).length) });
+    const order = new Map(this.levels.map((l, i) => [l.name, i]));
+    groups.forEach((g) => g.list.sort((a, b) => ((order.get(a.class_level) ?? 99) - (order.get(b.class_level) ?? 99)) || this.fullName(a).localeCompare(this.fullName(b), 'ar')));
+    return groups.filter((g) => g.list.length);
+  }
+
+  groupedStudentsHtml() {
+    return this.studentGroups().map((g) => {
+      const current = g.list.filter((s) => s.is_active && !this.isExited(s)).length;
+      const late = g.list.filter((s) => this.balanceOf(s) > 0.005).length;
+      let lastLevel = null;
+      const rows = g.list.map((s) => {
+        const head = s.class_level !== lastLevel ? `<tr class="lvl"><th colspan="3">${esc(s.class_level)}</th></tr>` : '';
+        lastLevel = s.class_level;
+        const bal = this.balanceOf(s);
+        return `${head}<tr class="stu ${this.stuMuted(s)}" data-name="${esc(this.fullName(s))}"><td>${this.stuName(s)}</td>
+          <td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td><td class="nowrap">${this.stuActions(s)}</td></tr>`;
+      }).join('');
+      return `<details class="grp" data-key="${esc(g.key)}" ${this.openGroups.has(g.key) ? 'open' : ''} ontoggle="dashboardService.grpToggle(this)">
+        <summary><b>${esc(g.title)}</b><span><span class="badge">${current} تلميذ</span> ${late ? `<span class="badge late">${late} متأخر</span>` : ''}</span></summary>
+        <div class="table-wrap"><table><thead><tr><th>الاسم</th><th>المتبقي (كل المواد)</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+    }).join('') || '<p class="text-muted">لا يوجد طلاب</p>';
+  }
+
+  listStudentsHtml() {
     const rows = this.students.map((s) => {
       const subs = (this._subs.get(s.id) || []).length, lv = this.levelOf(s), bal = this.balanceOf(s);
-      return `<tr class="${this.isExited(s) || !s.is_active ? 'muted' : ''}" data-name="${esc(this.fullName(s))}">
-        <td>${esc(this.fullName(s))}${s.exit_month ? ` <span class="text-muted">(${this.isExited(s) ? 'متوقف' : 'سيتوقف'} ${esc(s.exit_date || MONTHS[s.exit_month - 1])})</span>` : ''}</td>
-        <td>${esc(s.class_level)}</td><td>${lv && lv.is_fixed ? 'شامل' : subs}</td>
+      return `<tr class="stu ${this.stuMuted(s)}" data-name="${esc(this.fullName(s))}">
+        <td>${this.stuName(s)}</td><td>${esc(s.class_level)}</td><td>${lv && lv.is_fixed ? 'شامل' : subs}</td>
         <td>${fmt(this.dueTo(s))}</td><td>${fmt(this.paidBy(s.id))}</td><td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td>
-        <td class="nowrap">${this.can('write') ? `<button class="btn-sm" onclick="dashboardService.editStudent('${s.id}')">✏️ تعديل</button>
-          <button class="btn-sm" onclick="dashboardService.exitStudent('${s.id}')">${s.exit_month ? '✏️ التوقف' : '🚪 توقف'}</button>
-          <button class="btn-sm" onclick="dashboardService.toggleActive('${s.id}',${!s.is_active})">${s.is_active ? 'أرشفة' : 'تفعيل'}</button>` : ''}</td></tr>`;
+        <td class="nowrap">${this.stuActions(s)}</td></tr>`;
     }).join('');
+    return `<div class="table-wrap"><table><thead><tr><th>الاسم</th><th>المستوى</th><th>المواد</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="text-muted">لا يوجد طلاب</td></tr>'}</tbody></table></div>`;
+  }
+
+  render_students() {
+    const tab = (v, label) => `<button class="btn ${this.stuView === v ? 'btn-primary' : 'btn-secondary'}" onclick="dashboardService.setStuView('${v}')">${label}</button>`;
     return `<div class="card"><div class="section-header"><h3>👨‍🎓 الطلاب (${this.students.length})</h3>
       ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addStudent()">+ إضافة طالب</button>' : ''}</div>
+      <div class="actions noprint" style="margin-bottom:.8rem">${tab('subject', '📚 حسب المادة')} ${tab('list', '📋 قائمة واحدة')}</div>
       <input class="form-control" style="margin-bottom:1rem" placeholder="🔎 بحث بالاسم" oninput="dashboardService.filterRowsD(this.value)">
-      <div class="table-wrap"><table id="stuTable"><thead><tr><th>الاسم</th><th>المستوى</th><th>المواد</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="7" class="text-muted">لا يوجد طلاب</td></tr>'}</tbody></table></div></div>`;
+      <div id="stuTable">${this.stuView === 'subject' ? this.groupedStudentsHtml() : this.listStudentsHtml()}</div></div>`;
+  }
+  setStuView(v) { this.stuView = v; this.switchSection('students'); }
+  grpToggle(el) {
+    if (this._searching) return; // فتح البحث المؤقت لا يُحفظ
+    if (el.open) this.openGroups.add(el.dataset.key); else this.openGroups.delete(el.dataset.key);
   }
 
   filterRows(q) {
     q = q.trim();
-    document.querySelectorAll('#stuTable tbody tr').forEach((tr) => { tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none'; });
+    this._searching = !!q;
+    document.querySelectorAll('#stuTable tr.stu').forEach((tr) => { tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none'; });
+    document.querySelectorAll('#stuTable tr.lvl').forEach((h) => {
+      let n = h.nextElementSibling, any = false;
+      while (n && !n.classList.contains('lvl')) { if (n.style.display !== 'none') any = true; n = n.nextElementSibling; }
+      h.style.display = any ? '' : 'none';
+    });
+    document.querySelectorAll('#stuTable details.grp').forEach((d) => {
+      const any = [...d.querySelectorAll('tr.stu')].some((tr) => tr.style.display !== 'none');
+      d.style.display = !q || any ? '' : 'none';
+      d.open = q ? any : this.openGroups.has(d.dataset.key);
+    });
+    // حدث toggle غير متزامن: نرفع الحماية بعد مروره
+    if (!q) setTimeout(() => { this._searching = false; }, 0);
   }
 
   render_payments() {
