@@ -25,6 +25,7 @@ const loadLib = (key) => _libs[key] || (_libs[key] = new Promise((resolve, rejec
   document.head.appendChild(el);
 }));
 const EXPENSE_CATEGORIES = ['كهرباء وماء', 'إنترنت وهاتف', 'صيانة', 'مستلزمات مكتبية', 'مواصلات', 'تأمين', 'تسويق وإعلان', 'نظافة', 'أخرى'];
+const SECTIONS = { prep: 'التحضيري', subjects: 'المواد', shared: 'مشترك' };
 const ROLE_AR = { admin: 'مدير', accountant: 'محاسب', staff: 'موظف' };
 // بطاقات QR (القديمة والجديدة) تفتح التطبيق على #att-CODE: نحفظ الرمز لمعالجته بعد تسجيل الدخول
 try { if (location.hash.startsWith('#att-')) sessionStorage.setItem('pendingAtt', location.hash.slice(5)); } catch (e) { /* ignore */ }
@@ -45,6 +46,7 @@ class DashboardService {
     this._pay = new Map(); this._subs = new Map(); this._spay = new Map();
     this._cacheAt = 0;
     this.expMonth = 'all';
+    this.expSection = 'all';
     this.stuView = 'subject';        // عرض الطلاب: حسب المادة (قوائم منسدلة) أو قائمة واحدة
     this.openGroups = new Set();
     this.limits = { payments: 100, expenses: 100 };
@@ -251,6 +253,51 @@ class DashboardService {
   isExited(s) { return !!s.exit_month && s.exit_month <= this.settings.due_month; }
   debtors() { return this.students.map((s) => ({ s, b: this.balanceOf(s) })).filter((x) => x.b > 0.005).sort((a, b) => b.b - a.b); }
 
+  // ---------- فصل التحضيري عن المواد ----------
+  isPrep(st) { const l = this.levelOf(st); return !!(l && l.is_fixed); }
+  secOf(x) { return SECTIONS[x.section] ? x.section : 'shared'; }
+  sectionStats() {
+    const mk = () => ({ students: 0, due: 0, paid: 0, arrears: 0, wages: 0, expenses: 0 });
+    const out = { prep: mk(), subjects: mk(), shared: mk() };
+    for (const s of this.students) {
+      const o = out[this.isPrep(s) ? 'prep' : 'subjects'];
+      const due = this.dueTo(s), paid = this.paidBy(s.id);
+      if (s.is_active && !this.isExited(s)) o.students++;
+      o.due += due; o.paid += paid; o.arrears += Math.max(0, due - paid);
+    }
+    if (this.can('write')) {
+      const last = Math.max(this.settings.due_month, ...this.payments.map((p) => p.period_month || 0), ...this.expenses.map((e) => e.period_month || 0));
+      for (let m = 1; m <= this.settings.due_month; m++) {
+        out.shared.wages += this.rentAt(m);
+        for (const p of this.staffList()) out[this.secOf(p)].wages += this.salAt(p, m);
+      }
+      for (const t of this.teachers()) for (let m = 1; m <= last; m++) out[this.secOf(t)].wages += this.tp(t, m);
+    }
+    for (const e of this.expenses) out[this.secOf(e)].expenses += Number(e.amount);
+    return out;
+  }
+  splitTable() {
+    const x = this.sectionStats(), wr = this.can('write'), keys = ['prep', 'subjects', 'shared'];
+    const sum = (k) => keys.reduce((a, s) => a + x[s][k], 0);
+    const net = (o) => o.paid - o.wages - o.expenses;
+    const row = (label, f, total) => `<tr><th>${label}</th>${keys.map((k) => `<td>${f(x[k], k)}</td>`).join('')}<td><b>${total}</b></td></tr>`;
+    const dash = (k, v) => (k === 'shared' ? '—' : fmt(v));
+    return `<div class="card"><h3>⚖️ التحضيري مقابل المواد (دج)</h3><div class="table-wrap"><table>
+      <thead><tr><th></th><th>التحضيري</th><th>المواد</th><th>مشترك</th><th>المجموع</th></tr></thead><tbody>
+      ${row('التلاميذ', (o, k) => (k === 'shared' ? '—' : o.students), sum('students'))}
+      ${row('المستحق', (o, k) => dash(k, o.due), fmt(sum('due')))}
+      ${row('المحصّل', (o, k) => dash(k, o.paid), fmt(sum('paid')))}
+      ${row('المتأخرات', (o, k) => dash(k, o.arrears), fmt(sum('arrears')))}
+      ${wr ? row('أجور وإيجار', (o) => fmt(o.wages), fmt(sum('wages'))) : ''}
+      ${wr ? row('مصاريف أخرى', (o) => fmt(o.expenses), fmt(sum('expenses'))) : ''}
+      ${wr ? row('الصافي', (o) => `<span class="${net(o) < 0 ? 'neg' : ''}">${fmt(net(o))}</span>`, fmt(sum('paid') - sum('wages') - sum('expenses'))) : ''}
+      </tbody></table></div>
+      <p class="text-muted">«مشترك»: الإيجار وما لم يُنسب لأحد القسمين. حدّد قسم كل موظف من «الأجور»، وقسم كل مصروف من «المصاريف».</p></div>`;
+  }
+  sectionSelect(sel) {
+    return `<div class="form-group"><label>القسم</label><select class="form-control" name="section">${Object.entries(SECTIONS).map(([k, t]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`;
+  }
+
   // ---------- رسائل الأولياء ----------
   waLink(phone, text) {
     let d = String(phone || '').replace(/\D/g, '');
@@ -315,6 +362,7 @@ class DashboardService {
     if (this.can('write')) cards.push(['👩‍🏫', 'أجور غير مدفوعة', fmt(this.payees.reduce((a, p) => a + this.prest(p), 0)) + ' دج', 'orange']);
     return `<div class="stats-grid">${cards.map(([i, l, v, c]) =>
       `<div class="stat-card stat-${c}"><div class="stat-icon">${i}</div><div class="stat-content"><div class="stat-value">${v}</div><div class="stat-label">${l}</div></div></div>`).join('')}</div>
+    ${this.splitTable()}
     <div class="card"><h3>📊 الوضع المالي حتى ${MONTHS[due - 1]}</h3>
       <p>المستحق: <b>${fmt(totalDue)}</b> دج &nbsp;·&nbsp; المدفوع: <b>${fmt(totalPaid)}</b> دج</p>
       <p class="text-muted">يُحسب لكل مادة على حدة، وبحسب الحصص من تاريخ دخول الطالب (${this.settings.sessions_per_month} حصص في الشهر).</p></div>`;
@@ -419,12 +467,16 @@ class DashboardService {
   more(key) { this.limits[key] += 100; this.switchSection(this.section); }
 
   render_debts() {
-    const d = this.debtors(), total = d.reduce((a, x) => a + x.b, 0);
-    const rows = d.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${esc(s.class_level)}</td><td class="neg">${fmt(b)}</td>
-      <td>${this.can('write') ? this.waBtn(s, this.duesMsg(s, b)) : ''}</td></tr>`).join('');
-    return `<div class="card"><h3>📋 المتأخرات: ${fmt(total)} دج (${d.length} طالب)</h3>
-      <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th><th>رسالة للولي</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div></div>`;
+    const all = this.debtors();
+    const part = (title, list) => {
+      const total = list.reduce((a, x) => a + x.b, 0);
+      const rows = list.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${esc(s.class_level)}</td><td class="neg">${fmt(b)}</td>
+        <td>${this.can('write') ? this.waBtn(s, this.duesMsg(s, b)) : ''}</td></tr>`).join('');
+      return `<div class="card"><h3>${title}: ${fmt(total)} دج (${list.length} طالب)</h3>
+        <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th><th>رسالة للولي</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div></div>`;
+    };
+    return part('🧸 متأخرات التحضيري', all.filter(({ s }) => this.isPrep(s))) + part('📚 متأخرات المواد', all.filter(({ s }) => !this.isPrep(s)));
   }
 
   // ---------- الحضور حسب المادة ----------
@@ -594,7 +646,14 @@ class DashboardService {
 
   // ---------- المصاريف ----------
   expList() {
-    return this.expenses.filter((e) => this.expMonth === 'all' || (e.period_month ?? monthIdx(e.expense_date)) === Number(this.expMonth));
+    return this.expenses.filter((e) => (this.expMonth === 'all' || (e.period_month ?? monthIdx(e.expense_date)) === Number(this.expMonth))
+      && (this.expSection === 'all' || this.secOf(e) === this.expSection));
+  }
+  setExpSectionFilter(v) { this.expSection = v; this.switchSection('expenses'); }
+  async setExpSection(id, v) {
+    const { error } = await supabase.from('expenses').update({ section: v }).eq('id', id);
+    if (error) { alert(error.message); return; }
+    this.invalidate(); this.switchSection('expenses');
   }
   setExpMonth(v) { this.expMonth = v; this.switchSection('expenses'); }
   render_expenses() {
@@ -602,19 +661,22 @@ class DashboardService {
     const by = {};
     list.forEach((e) => { by[e.category] = (by[e.category] || 0) + Number(e.amount); });
     const cats = Object.entries(by).sort((a, b) => b[1] - a[1]);
-    const rows = list.slice(0, this.limits.expenses).map((e) => `<tr><td>${esc(e.expense_date)}</td><td><span class="badge">${esc(e.category)}</span></td><td>${esc(e.description)}</td><td class="neg">${fmt(e.amount)}</td>
+    const rows = list.slice(0, this.limits.expenses).map((e) => `<tr><td>${esc(e.expense_date)}</td><td>${this.can('write')
+      ? `<select class="btn-sm" onchange="dashboardService.setExpSection('${e.id}', this.value)">${Object.entries(SECTIONS).map(([k, t]) => `<option value="${k}" ${this.secOf(e) === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`
+      : SECTIONS[this.secOf(e)]}</td><td><span class="badge">${esc(e.category)}</span></td><td>${esc(e.description)}</td><td class="neg">${fmt(e.amount)}</td>
       <td>${this.can('admin') ? `<button class="btn-sm" onclick="dashboardService.deleteExpense('${e.id}')" title="حذف">🗑️</button>` : ''}</td></tr>`).join('');
     return `<div class="stats-grid">
         <div class="stat-card stat-red"><div class="stat-icon">💸</div><div class="stat-content"><div class="stat-value">${fmt(total)} دج</div><div class="stat-label">إجمالي المصاريف ${this.expMonth === 'all' ? '(كل السنة)' : '(' + MONTHS[this.expMonth - 1] + ')'}</div></div></div>
         <div class="stat-card stat-orange"><div class="stat-icon">🧾</div><div class="stat-content"><div class="stat-value">${list.length}</div><div class="stat-label">عدد المعاملات</div></div></div>
         <div class="stat-card"><div class="stat-icon">🗂️</div><div class="stat-content"><div class="stat-value">${cats.length}</div><div class="stat-label">فئات مستعملة</div></div></div></div>
+      <div class="actions noprint" style="margin-bottom:.8rem">${[['all', 'الكل'], ...Object.entries(SECTIONS)].map(([k, t]) => `<button class="btn ${this.expSection === k ? 'btn-primary' : 'btn-secondary'}" onclick="dashboardService.setExpSectionFilter('${k}')">${t}</button>`).join('')}</div>
       <div class="card"><div class="section-header"><h3>💸 سجل المصاريف</h3>
         <div class="actions"><select class="form-control" style="width:auto" onchange="dashboardService.setExpMonth(this.value)">
           <option value="all">كل الأشهر</option>${MONTHS.map((t, i) => `<option value="${i + 1}" ${String(this.expMonth) === String(i + 1) ? 'selected' : ''}>${t}</option>`).join('')}</select>
         ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addExpense()">+ إضافة مصروف</button>' : ''}</div></div>
         <p class="text-muted">الإيجار ورواتب الموظفين وأجور الأساتذة تُحسب تلقائياً من قسم «الأجور»، فلا تُسجَّل هنا حتى لا تُحتسب مرتين.</p>
-        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>الفئة</th><th>الوصف</th><th>المبلغ</th><th></th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="text-muted">لا توجد مصاريف</td></tr>'}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>القسم</th><th>الفئة</th><th>الوصف</th><th>المبلغ</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="text-muted">لا توجد مصاريف</td></tr>'}</tbody></table></div>
         ${list.length > this.limits.expenses ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.more(\'expenses\')">عرض المزيد</button>' : ''}</div>
       ${cats.length ? `<div class="card"><h3>حسب الفئة</h3><div class="table-wrap"><table><thead><tr><th>الفئة</th><th>المبلغ</th><th>النسبة</th></tr></thead><tbody>${
         cats.map(([c, a]) => `<tr><td>${esc(c)}</td><td>${fmt(a)}</td><td><div class="pbar"><span style="width:${total ? (a / total * 100).toFixed(0) : 0}%"></span></div> ${total ? (a / total * 100).toFixed(1) : 0}%</td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
@@ -622,11 +684,11 @@ class DashboardService {
 
   addExpense() {
     const known = [...new Set([...EXPENSE_CATEGORIES, ...this.expenses.map((e) => e.category)])].filter((c) => c !== 'رواتب' && c !== 'إيجار');
-    this.modal('إضافة مصروف', `<div class="form-group"><label>الفئة</label><select class="form-control" name="category" required>${known.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>` +
+    this.modal('إضافة مصروف', this.sectionSelect(this.expSection === 'all' ? 'shared' : this.expSection) + `<div class="form-group"><label>الفئة</label><select class="form-control" name="category" required>${known.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>` +
       this.field('description', 'الوصف') + this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
       this.field('expense_date', 'التاريخ', 'date', `value="${todayStr()}" required`),
     async (f) => {
-      const { error } = await supabase.from('expenses').insert({ category: f.category, description: f.description.trim() || null, amount: Number(f.amount),
+      const { error } = await supabase.from('expenses').insert({ section: f.section, category: f.category, description: f.description.trim() || null, amount: Number(f.amount),
         expense_date: f.expense_date, period_month: monthIdx(f.expense_date), recorded_by: this.userId });
       if (error) throw error;
     });
@@ -645,7 +707,7 @@ class DashboardService {
         : Array.from({ length: this.settings.due_month }, (_, i) => this.salAt(p, i + 1)).reduce((a, b) => a + b, 0);
       const rest = this.prest(p);
       return `<tr onclick="dashboardService.openPayee('${p.id}')" style="cursor:pointer"><td>${esc(p.name)}<br><span class="text-muted">${
-        p.kind === 'teacher' ? esc(p.subject) + (p.level ? ' · ' + esc(p.level) : '') : 'راتب ' + fmt(this.salAt(p, this.settings.due_month)) + ' دج/شهر'}</span></td>
+        p.kind === 'teacher' ? esc(p.subject) + (p.level ? ' · ' + esc(p.level) : '') : 'راتب ' + fmt(this.salAt(p, this.settings.due_month)) + ' دج/شهر · ' + SECTIONS[this.secOf(p)]}</span></td>
         <td>${fmt(due)}</td><td>${fmt(this.ppaid(p))}</td><td class="${rest > 0.5 ? 'neg' : ''}">${rest > 0.5 ? fmt(rest) : 'مسدّد'}</td></tr>`;
     };
     const head = '<thead><tr><th>الاسم</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead>';
@@ -733,6 +795,7 @@ class DashboardService {
       <div class="stat-card stat-red"><div class="stat-icon">💸</div><div class="stat-content"><div class="stat-value">${fmt(tOut)} دج</div><div class="stat-label">إجمالي التكاليف</div></div></div>
       <div class="stat-card ${tIn - tOut >= 0 ? '' : 'stat-orange'}"><div class="stat-icon">📊</div><div class="stat-content"><div class="stat-value">${fmt(tIn - tOut)} دج</div><div class="stat-label">الصافي ${tIn ? '(' + ((tIn - tOut) / tIn * 100).toFixed(1) + '%)' : ''}</div></div></div>
       <div class="stat-card stat-orange"><div class="stat-icon">📋</div><div class="stat-content"><div class="stat-value">${fmt(arrears)} دج</div><div class="stat-label">المتأخرات</div></div></div></div>
+      ${this.splitTable()}
       <div class="card"><div class="section-header"><h3>📈 التقرير الشهري</h3><div class="actions noprint">
         <button class="btn btn-secondary" onclick="window.print()">🖨️ طباعة</button>
         <button class="btn btn-secondary" onclick="dashboardService.exportCsv()">⬇️ CSV</button>
@@ -895,11 +958,11 @@ class DashboardService {
       (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions('')}</select></div>
             <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions('')}</select></div>` +
            this.field('pct', 'نسبته % (اتركه فارغاً لنسبة المادة الافتراضية)', 'number', 'min="0" max="100" step="1"')
-         : this.field('salary', 'الراتب الشهري (دج)', 'number', 'required min="0" step="1"')),
+         : this.field('salary', 'الراتب الشهري (دج)', 'number', 'required min="0" step="1"') + this.sectionSelect('shared')),
     async (f) => {
       const row = { legacy_id: 'n-' + Math.random().toString(36).slice(2, 10), kind, name: f.name.trim() };
-      if (t) Object.assign(row, { subject: f.subject, level: f.level || null, pct: f.pct === '' ? null : Number(f.pct) });
-      else row.base_amount = Number(f.salary) || 0;
+      if (t) Object.assign(row, { section: 'subjects', subject: f.subject, level: f.level || null, pct: f.pct === '' ? null : Number(f.pct) });
+      else Object.assign(row, { base_amount: Number(f.salary) || 0, section: f.section });
       const { error } = await supabase.from('payees').insert(row);
       if (error) throw error;
     });
@@ -913,13 +976,13 @@ class DashboardService {
     this.modal('تعديل: ' + p.name, this.field('name', 'الاسم', 'text', `required value="${esc(p.name)}"`) +
       (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions(p.subject)}</select></div>
             <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions(p.level)}</select></div>`
-         : '') +
+         : this.sectionSelect(this.secOf(p))) +
       this.field('new_val', t ? `نسبة جديدة % (الحالية ${cur}%)` : `راتب جديد (الحالي ${fmt(cur)} دج)`, 'number', 'min="0" step="1" placeholder="اتركه فارغاً بلا تغيير"') +
       this.monthSelect('from_month', m, 'يسري ابتداءً من شهر') +
       `<div class="row"><button type="button" class="btn-sm" onclick="dashboardService.deletePayee('${id}')">🗑️ حذف (إن لم تكن له دفعات)</button></div>`,
     async (f) => {
       const upd = { name: f.name.trim() };
-      if (t) { upd.subject = f.subject; upd.level = f.level || null; }
+      if (t) { upd.subject = f.subject; upd.level = f.level || null; } else upd.section = f.section;
       if (f.new_val !== '') {
         const v = Number(f.new_val);
         if (t) { const r = histPatch(p.pct, p.pct_history, v, f.from_month); upd.pct = r.base; upd.pct_history = r.hist; }
