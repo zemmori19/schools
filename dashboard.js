@@ -391,22 +391,39 @@ class DashboardService {
     return groups.filter((g) => g.list.length);
   }
 
+  // قائمة منسدلة عامة (تحفظ ما فتحته)
+  grp(key, title, badges, body) {
+    return `<details class="grp" data-key="${esc(key)}" ${this.openGroups.has(key) ? 'open' : ''} ontoggle="dashboardService.grpToggle(this)">
+      <summary><b>${title}</b><span>${badges}</span></summary><div class="grp-body">${body}</div></details>`;
+  }
+
+  studentTable(list) {
+    let lastLevel = null;
+    const rows = list.map((s) => {
+      const head = s.class_level !== lastLevel ? `<tr class="lvl"><th colspan="3">${esc(s.class_level)}</th></tr>` : '';
+      lastLevel = s.class_level;
+      const bal = this.balanceOf(s);
+      return `${head}<tr class="stu ${this.stuMuted(s)}" data-name="${esc(this.fullName(s))}"><td>${this.stuName(s)}</td>
+        <td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td><td class="nowrap">${this.stuActions(s)}</td></tr>`;
+    }).join('');
+    return `<div class="table-wrap"><table><thead><tr><th>الاسم</th><th>المتبقي</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  studentBadges(list) {
+    const current = list.filter((s) => s.is_active && !this.isExited(s)).length;
+    const late = list.filter((s) => this.balanceOf(s) > 0.005).length;
+    return `<span class="badge">${current} تلميذ</span> ${late ? `<span class="badge late">${late} متأخر</span>` : ''}`;
+  }
+
   groupedStudentsHtml() {
-    return this.studentGroups().map((g) => {
-      const current = g.list.filter((s) => s.is_active && !this.isExited(s)).length;
-      const late = g.list.filter((s) => this.balanceOf(s) > 0.005).length;
-      let lastLevel = null;
-      const rows = g.list.map((s) => {
-        const head = s.class_level !== lastLevel ? `<tr class="lvl"><th colspan="3">${esc(s.class_level)}</th></tr>` : '';
-        lastLevel = s.class_level;
-        const bal = this.balanceOf(s);
-        return `${head}<tr class="stu ${this.stuMuted(s)}" data-name="${esc(this.fullName(s))}"><td>${this.stuName(s)}</td>
-          <td class="${bal > 0 ? 'neg' : ''}">${fmt(bal)}</td><td class="nowrap">${this.stuActions(s)}</td></tr>`;
-      }).join('');
-      return `<details class="grp" data-key="${esc(g.key)}" ${this.openGroups.has(g.key) ? 'open' : ''} ontoggle="dashboardService.grpToggle(this)">
-        <summary><b>${esc(g.title)}</b><span><span class="badge">${current} تلميذ</span> ${late ? `<span class="badge late">${late} متأخر</span>` : ''}</span></summary>
-        <div class="table-wrap"><table><thead><tr><th>الاسم</th><th>المتبقي (كل المواد)</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
-    }).join('') || '<p class="text-muted">لا يوجد طلاب</p>';
+    const groups = this.studentGroups();
+    if (!groups.length) return '<p class="text-muted">لا يوجد طلاب</p>';
+    const prep = groups.find((g) => g.key === '__fixed');
+    const rest = groups.filter((g) => g.key !== '__fixed');
+    const restStudents = this.students.filter((s) => !this.isPrep(s));
+    return (prep ? this.grp('__fixed', '🧸 التحضيري', this.studentBadges(prep.list), this.studentTable(prep.list)) : '') +
+      (rest.length ? this.grp('__subjects', '📚 المواد', this.studentBadges(restStudents),
+        rest.map((g) => this.grp(g.key, esc(g.title), this.studentBadges(g.list), this.studentTable(g.list))).join('')) : '');
   }
 
   listStudentsHtml() {
@@ -438,13 +455,13 @@ class DashboardService {
   filterRows(q) {
     q = q.trim();
     this._searching = !!q;
-    document.querySelectorAll('#stuTable tr.stu').forEach((tr) => { tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none'; });
-    document.querySelectorAll('#stuTable tr.lvl').forEach((h) => {
+    document.querySelectorAll('#dashboardContent tr.stu').forEach((tr) => { tr.style.display = !q || (tr.dataset.name || '').includes(q) ? '' : 'none'; });
+    document.querySelectorAll('#dashboardContent tr.lvl').forEach((h) => {
       let n = h.nextElementSibling, any = false;
       while (n && !n.classList.contains('lvl')) { if (n.style.display !== 'none') any = true; n = n.nextElementSibling; }
       h.style.display = any ? '' : 'none';
     });
-    document.querySelectorAll('#stuTable details.grp').forEach((d) => {
+    document.querySelectorAll('#dashboardContent details.grp').forEach((d) => {
       const any = [...d.querySelectorAll('tr.stu')].some((tr) => tr.style.display !== 'none');
       d.style.display = !q || any ? '' : 'none';
       d.open = q ? any : this.openGroups.has(d.dataset.key);
@@ -453,16 +470,32 @@ class DashboardService {
     if (!q) setTimeout(() => { this._searching = false; }, 0);
   }
 
+  paymentsTree() {
+    const byId = new Map(this.students.map((s) => [s.id, s]));
+    const part = (sec, title) => {
+      const list = this.payments.filter((p) => { const s = byId.get(p.student_id); return s && this.isPrep(s) === (sec === 'prep'); });
+      const months = [...new Set(list.map((p) => p.period_month || monthIdx(p.payment_date)))].sort((a, b) => b - a);
+      const sum = (l) => l.reduce((a, p) => a + Number(p.amount), 0);
+      const body = months.map((m) => {
+        const ml = list.filter((p) => (p.period_month || monthIdx(p.payment_date)) === m)
+          .sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)) || this.studentName(a.student_id).localeCompare(this.studentName(b.student_id), 'ar'));
+        const rows = ml.map((p) => `<tr class="stu" data-name="${esc(this.studentName(p.student_id))}"><td>${esc(this.studentName(p.student_id))}</td><td>${fmt(p.amount)}</td>
+          <td class="nowrap">${p.legacy_key ? '<span class="text-muted" title="مستورد من التطبيق القديم بلا تاريخ">غير مسجّل</span>' : esc(p.payment_date)}</td>
+          <td>${({ cash: 'نقداً', check: 'صك', transfer: 'تحويل' })[p.payment_method] || ''}${p.receipt_number ? ' · ' + esc(p.receipt_number) : ''}</td>
+          <td>${this.can('admin') ? `<button class="btn-sm" onclick="dashboardService.deletePayment('${p.id}')" title="حذف">🗑️</button>` : ''}</td></tr>`).join('');
+        return this.grp(`pay:${sec}:${m}`, MONTHS[m - 1], `<span class="badge">${fmt(sum(ml))} دج</span> <span class="badge">${ml.length} دفعة</span>`,
+          `<div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المبلغ</th><th>تاريخ الدفع</th><th>الطريقة / الوصل</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`);
+      }).join('') || '<p class="text-muted" style="padding:.6rem">لا توجد دفعات</p>';
+      return this.grp(`pay:${sec}`, title, `<span class="badge">${fmt(sum(list))} دج</span>`, body);
+    };
+    return part('prep', '🧸 دفعات التحضيري') + part('subjects', '📚 دفعات المواد');
+  }
+
   render_payments() {
-    const all = [...this.payments].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    const rows = all.slice(0, this.limits.payments).map((p) =>
-      `<tr><td>${esc(p.period_month ? MONTHS[p.period_month - 1] : '')}</td><td>${esc(this.studentName(p.student_id))}</td>
-      <td>${fmt(p.amount)}</td><td>${({ cash: 'نقداً', check: 'صك', transfer: 'تحويل' })[p.payment_method] || ''}</td><td>${esc(p.receipt_number)}</td><td>${this.can('admin') ? `<button class="btn-sm" onclick="dashboardService.deletePayment('${p.id}')" title="حذف">🗑️</button>` : ''}</td></tr>`).join('');
-    return `<div class="card"><div class="section-header"><h3>💰 الدفعات (${all.length})</h3>
+    return `<div class="card"><div class="section-header"><h3>💰 الدفعات (${this.payments.length})</h3>
       ${this.can('write') ? '<button class="btn btn-primary" onclick="dashboardService.addPayment()">+ تسجيل دفعة</button>' : ''}</div>
-      <div class="table-wrap"><table><thead><tr><th>عن شهر</th><th>الطالب</th><th>المبلغ</th><th>الطريقة</th><th>الوصل</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6" class="text-muted">لا توجد دفعات</td></tr>'}</tbody></table></div>
-      ${all.length > this.limits.payments ? '<button class="btn btn-secondary btn-block mt-4" onclick="dashboardService.more(\'payments\')">عرض المزيد</button>' : ''}</div>`;
+      <input class="form-control" style="margin-bottom:1rem" placeholder="🔎 بحث باسم الطالب" oninput="dashboardService.filterRowsD(this.value)">
+      <div id="payTree">${this.paymentsTree()}</div></div>`;
   }
   more(key) { this.limits[key] += 100; this.switchSection(this.section); }
 
@@ -471,12 +504,11 @@ class DashboardService {
     const part = (title, list) => {
       const total = list.reduce((a, x) => a + x.b, 0);
       const rows = list.map(({ s, b }) => `<tr><td>${esc(this.fullName(s))}</td><td>${esc(s.class_level)}</td><td class="neg">${fmt(b)}</td>
-        <td>${this.can('write') ? this.waBtn(s, this.duesMsg(s, b)) : ''}</td></tr>`).join('');
-      return `<div class="card"><h3>${title}: ${fmt(total)} دج (${list.length} طالب)</h3>
-        <div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th><th>رسالة للولي</th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div></div>`;
+        <td class="nowrap">${this.can('write') ? `<button class="btn-sm" onclick="dashboardService.addPayment('${s.id}')">💰 تسديد</button> ${this.waBtn(s, this.duesMsg(s, b))}` : ''}</td></tr>`).join('');
+      return this.grp('debt:' + title, title, `<span class="badge late">${fmt(total)} دج</span> <span class="badge">${list.length} طالب</span>`, `<div class="table-wrap"><table><thead><tr><th>الطالب</th><th>المستوى</th><th>المتبقي (دج)</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="4" class="text-muted">لا توجد متأخرات 🎉</td></tr>'}</tbody></table></div>`);
     };
-    return part('🧸 متأخرات التحضيري', all.filter(({ s }) => this.isPrep(s))) + part('📚 متأخرات المواد', all.filter(({ s }) => !this.isPrep(s)));
+    return `<div class="card">${part('🧸 متأخرات التحضيري', all.filter(({ s }) => this.isPrep(s)))}${part('📚 متأخرات المواد', all.filter(({ s }) => !this.isPrep(s)))}</div>`;
   }
 
   // ---------- الحضور حسب المادة ----------
@@ -1129,17 +1161,58 @@ class DashboardService {
     if (error) alert(error.message); else { this.invalidate(); this.switchSection('students'); }
   }
 
-  addPayment() {
-    const opts = this.students.filter((s) => s.is_active).map((s) => `<option value="${s.id}">${esc(this.fullName(s))} — متبقٍّ ${fmt(this.balanceOf(s))}</option>`).join('');
-    this.modal('تسجيل دفعة', `<div class="form-group"><label>الطالب</label><select class="form-control" name="student_id" required>${opts}</select></div>` +
-      this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') + this.monthSelect('period_month', this.settings.due_month, 'عن شهر') +
+  monthsStatus(st) {
+    return MONTHS.map((name, i) => {
+      const m = i + 1, due = this.fmv(st, m), paid = this._spay.get(st.id + ':' + m) || 0;
+      return { m, name, due, paid, rest: Math.max(0, due - paid) };
+    });
+  }
+
+  payMonthsFor(id) {
+    const box = document.getElementById('payMonths'), st = this.students.find((x) => x.id === id);
+    if (!box || !st) return;
+    const cur = this.settings.due_month;
+    const rows = this.monthsStatus(st).filter((x) => x.due > 0 || x.paid > 0).map((x) => `<tr class="${x.m > cur ? 'muted' : ''}">
+      <td>${x.name}</td><td>${fmt(x.due)}</td><td>${fmt(x.paid)}</td>
+      <td><input class="form-control pay-m" style="min-width:90px" type="number" min="0" step="1" name="m_${x.m}" data-rest="${x.rest}" data-month="${x.m}" placeholder="${fmt(x.rest)}" oninput="dashboardService.payTotal()"></td></tr>`).join('');
+    box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المستحق</th><th>المدفوع</th><th>المبلغ الآن</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="text-muted">لا رسوم على هذا الطالب</td></tr>'}</tbody></table></div>
+      <div class="row"><button type="button" class="btn-sm" onclick="dashboardService.payFill()">ملء المتبقي حتى ${MONTHS[cur - 1]}</button><b id="paySum">المجموع: 0 دج</b></div>`;
+  }
+  payFill() {
+    document.querySelectorAll('#payMonths .pay-m').forEach((el) => {
+      if (Number(el.dataset.month) <= this.settings.due_month && Number(el.dataset.rest) > 0) el.value = Math.round(Number(el.dataset.rest));
+    });
+    this.payTotal();
+  }
+  payTotal() {
+    const t = [...document.querySelectorAll('#payMonths .pay-m')].reduce((a, el) => a + (Number(el.value) || 0), 0);
+    const out = document.getElementById('paySum');
+    if (out) out.textContent = `المجموع: ${fmt(t)} دج`;
+  }
+  // سطر مستقل لكل شهر
+  paymentRows(f) {
+    return Object.keys(f).filter((k) => /^m_\d+$/.test(k) && Number(f[k]) > 0).map((k) => ({
+      student_id: f.student_id, amount: Number(f[k]), period_month: Number(k.slice(2)), payment_date: f.payment_date,
+      payment_method: f.payment_method, receipt_number: (f.receipt_number || '').trim() || null, recorded_by: this.userId
+    }));
+  }
+
+  addPayment(studentId) {
+    const act = this.students.filter((s) => s.is_active).sort((a, b) => this.fullName(a).localeCompare(this.fullName(b), 'ar'));
+    const opt = (l) => l.map((s) => `<option value="${s.id}" ${s.id === studentId ? 'selected' : ''}>${esc(this.fullName(s))} — متبقٍّ ${fmt(this.balanceOf(s))}</option>`).join('');
+    this.modal('تسجيل دفعة', `<div class="form-group"><label>الطالب</label><select class="form-control" name="student_id" required onchange="dashboardService.payMonthsFor(this.value)">
+        <option value="">— اختر الطالب —</option><optgroup label="التحضيري">${opt(act.filter((s) => this.isPrep(s)))}</optgroup><optgroup label="المواد">${opt(act.filter((s) => !this.isPrep(s)))}</optgroup></select></div>
+      <div id="payMonths" class="form-group"><p class="text-muted">اختر الطالب لتظهر أشهره.</p></div>` +
+      this.field('payment_date', 'تاريخ الدفع', 'date', `value="${todayStr()}" required`) +
       `<div class="form-group"><label>الطريقة</label><select class="form-control" name="payment_method"><option value="cash">نقداً</option><option value="check">صك</option><option value="transfer">تحويل</option></select></div>` +
-      this.field('payment_date', 'تاريخ الاستلام', 'date', `value="${todayStr()}" required`) + this.field('receipt_number', 'رقم الوصل'),
+      this.field('receipt_number', 'رقم الوصل'),
     async (f) => {
-      const { error } = await supabase.from('payments').insert({ student_id: f.student_id, amount: Number(f.amount), payment_method: f.payment_method, payment_date: f.payment_date,
-        period_month: Number(f.period_month), receipt_number: f.receipt_number.trim() || null, recorded_by: this.userId });
+      const rows = this.paymentRows(f);
+      if (!rows.length) throw new Error('أدخل مبلغاً لشهر واحد على الأقل');
+      const { error } = await supabase.from('payments').insert(rows);
       if (error) throw error;
     });
+    if (studentId) this.payMonthsFor(studentId);
   }
 
   setDueMonth() {
