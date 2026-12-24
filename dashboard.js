@@ -11,19 +11,24 @@ const MONTHS = ['سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر', 
 // رقم شهر السنة الدراسية (سبتمبر = 1) من تاريخ
 const monthIdx = (dateStr) => ((Number(String(dateStr).slice(5, 7)) - 9 + 12) % 12) + 1;
 const debounce = (fn, wait = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), wait); }; };
+// لكل مكتبة أكثر من مصدر: إن تعذّر الأول يُجرَّب التالي
 const LIBS = {
-  chart: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
-  qrgen: 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js',
-  jsqr: 'https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js'
+  chart: ['https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'],
+  qrgen: ['https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js', 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js'],
+  jsqr: ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js']
 };
 const _libs = {};
-// تحميل المكتبات الثقيلة عند الحاجة فقط (أداء)
-const loadLib = (key) => _libs[key] || (_libs[key] = new Promise((resolve, reject) => {
+const loadScript = (src) => new Promise((resolve, reject) => {
   const el = document.createElement('script');
-  el.src = LIBS[key]; el.onload = resolve;
-  el.onerror = () => { delete _libs[key]; reject(new Error('تعذّر تحميل مكتبة ' + key + '. تحقق من الإنترنت.')); };
+  el.src = src; el.onload = resolve; el.onerror = () => reject(new Error(src));
   document.head.appendChild(el);
-}));
+});
+// تحميل المكتبات الثقيلة عند الحاجة فقط (أداء)
+const loadLib = (key) => _libs[key] || (_libs[key] = (async () => {
+  for (const src of LIBS[key]) { try { await loadScript(src); return; } catch (e) { /* المصدر التالي */ } }
+  delete _libs[key];
+  throw new Error('تعذّر تحميل مكتبة ' + key + '. تحقق من الإنترنت.');
+})());
 const EXPENSE_CATEGORIES = ['كهرباء وماء', 'إنترنت وهاتف', 'صيانة', 'مستلزمات مكتبية', 'مواصلات', 'تأمين', 'تسويق وإعلان', 'نظافة', 'أخرى'];
 const SECTIONS = { prep: 'التحضيري', subjects: 'المواد', shared: 'مشترك' };
 const ROLE_AR = { admin: 'مدير', accountant: 'محاسب', staff: 'موظف' };
@@ -607,7 +612,14 @@ class DashboardService {
   async startScan() {
     const msg = document.getElementById('scanMsg');
     try {
-      await loadLib('jsqr');
+      // قارئ QR المدمج في المتصفح (إن وُجد) لا يحتاج أي مكتبة
+      let detector = null;
+      if (window.BarcodeDetector) {
+        try {
+          if ((await window.BarcodeDetector.getSupportedFormats()).includes('qr_code')) detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        } catch (e) { detector = null; }
+      }
+      if (!detector) await loadLib('jsqr');
       this.scan.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       this.scan.on = true;
       document.getElementById('scanBox').style.display = 'block';
@@ -619,9 +631,14 @@ class DashboardService {
       const tick = (t) => {
         if (!this.scan.on) return;
         if (v.readyState >= 2 && t - last > 200) {
-          last = t; c.width = v.videoWidth; c.height = v.videoHeight; x.drawImage(v, 0, 0);
-          const im = x.getImageData(0, 0, c.width, c.height), r = window.jsQR && window.jsQR(im.data, c.width, c.height);
-          if (r && r.data) this.onScan(r.data);
+          last = t;
+          if (detector) {
+            detector.detect(v).then((codes) => { if (this.scan.on && codes[0]) this.onScan(codes[0].rawValue); }).catch(() => {});
+          } else {
+            c.width = v.videoWidth; c.height = v.videoHeight; x.drawImage(v, 0, 0);
+            const im = x.getImageData(0, 0, c.width, c.height), r = window.jsQR && window.jsQR(im.data, c.width, c.height);
+            if (r && r.data) this.onScan(r.data);
+          }
         }
         requestAnimationFrame(tick);
       };
