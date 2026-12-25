@@ -3,7 +3,7 @@
 // يتحدّث تلقائياً: الصفحات والسكربتات تُجلب من الشبكة أولاً (مع نسخة احتياطية للعمل دون إنترنت)
 // غيّر VERSION عند كل إصدار لتنظيف الذاكرة المؤقتة القديمة
 // ============================================
-const VERSION = '2026-12-24.1';
+const VERSION = '2026-12-24.2';
 const CACHE = 'school-' + VERSION;
 const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'config.js', 'security.js', 'auth.js', 'dashboard.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 

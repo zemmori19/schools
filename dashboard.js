@@ -219,7 +219,25 @@ class DashboardService {
     return v;
   }
   rentAt(m) { return this.valAt(this.settings.rent, this.settings.rent_history, m); }
-  salAt(p, m) { return this.valAt(p.base_amount, p.amount_history, m); }
+  salRate(p, m) { return this.valAt(p.base_amount, p.amount_history, m); }
+  // نصيب الشهر m من الراتب بحسب تاريخ البدء (سبتمبر = 1)
+  startFactor(p, m) {
+    if (!p.start_date) return 1;
+    const y = Number(p.start_date.slice(0, 4)), mo = Number(p.start_date.slice(5, 7)), day = Number(p.start_date.slice(8, 10));
+    const idx = (y - this.settings.school_year_start) * 12 + (mo - 9) + 1;
+    if (m < idx) return 0;
+    if (m > idx || p.prorate_first === false) return 1;
+    const days = new Date(y, mo, 0).getDate();
+    return (days - day + 1) / days;
+  }
+  salAt(p, m) { return this.salRate(p, m) * this.startFactor(p, m); }
+  startFields(p) {
+    return this.field('start_date', 'تاريخ البدء في العمل', 'date', `value="${esc(p?.start_date || '')}"`) +
+      `<div class="form-group"><label>راتب شهر البدء</label><select class="form-control" name="prorate_first">
+        <option value="1" ${p?.prorate_first === false ? '' : 'selected'}>بحسب الأيام المتبقية من الشهر</option>
+        <option value="0" ${p?.prorate_first === false ? 'selected' : ''}>راتب شهر كامل</option></select></div>
+      <p class="text-muted">لا يُحتسب راتب للأشهر السابقة لتاريخ البدء. اتركه فارغاً إن كان يعمل منذ بداية السنة.</p>`;
+  }
   pcAt(t, m, subj) {
     const base = t.pct != null && t.pct !== '' ? t.pct : (subj ? Number(subj.teacher_pct) || 0 : 0);
     return this.valAt(base, t.pct_history, m);
@@ -756,7 +774,7 @@ class DashboardService {
         : Array.from({ length: this.settings.due_month }, (_, i) => this.salAt(p, i + 1)).reduce((a, b) => a + b, 0);
       const rest = this.prest(p);
       return `<tr onclick="dashboardService.openPayee('${p.id}')" style="cursor:pointer"><td>${esc(p.name)}<br><span class="text-muted">${
-        p.kind === 'teacher' ? esc(p.subject) + (p.level ? ' · ' + esc(p.level) : '') : 'راتب ' + fmt(this.salAt(p, this.settings.due_month)) + ' دج/شهر · ' + SECTIONS[this.secOf(p)]}</span></td>
+        p.kind === 'teacher' ? esc(p.subject) + (p.level ? ' · ' + esc(p.level) : '') : 'راتب ' + fmt(this.salRate(p, this.settings.due_month)) + ' دج/شهر · ' + SECTIONS[this.secOf(p)] + (p.start_date ? ' · منذ ' + esc(p.start_date) : '')}</span></td>
         <td>${fmt(due)}</td><td>${fmt(this.ppaid(p))}</td><td class="${rest > 0.5 ? 'neg' : ''}">${rest > 0.5 ? fmt(rest) : 'مسدّد'}</td></tr>`;
     };
     const head = '<thead><tr><th>الاسم</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead>';
@@ -1007,11 +1025,11 @@ class DashboardService {
       (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions('')}</select></div>
             <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions('')}</select></div>` +
            this.field('pct', 'نسبته % (اتركه فارغاً لنسبة المادة الافتراضية)', 'number', 'min="0" max="100" step="1"')
-         : this.field('salary', 'الراتب الشهري (دج)', 'number', 'required min="0" step="1"') + this.sectionSelect('shared')),
+         : this.field('salary', 'الراتب الشهري (دج)', 'number', 'required min="0" step="1"') + this.startFields(null) + this.sectionSelect('shared')),
     async (f) => {
       const row = { legacy_id: 'n-' + Math.random().toString(36).slice(2, 10), kind, name: f.name.trim() };
       if (t) Object.assign(row, { section: 'subjects', subject: f.subject, level: f.level || null, pct: f.pct === '' ? null : Number(f.pct) });
-      else Object.assign(row, { base_amount: Number(f.salary) || 0, section: f.section });
+      else Object.assign(row, { base_amount: Number(f.salary) || 0, section: f.section, start_date: f.start_date || null, prorate_first: f.prorate_first === '1' });
       const { error } = await supabase.from('payees').insert(row);
       if (error) throw error;
     });
@@ -1021,17 +1039,17 @@ class DashboardService {
     const p = this.payees.find((x) => x.id === id);
     if (!p) return;
     const t = p.kind === 'teacher', m = this.settings.due_month;
-    const cur = t ? (this.pcAt(p, m, this.subjects.find((x) => x.name === p.subject))) : this.salAt(p, m);
+    const cur = t ? (this.pcAt(p, m, this.subjects.find((x) => x.name === p.subject))) : this.salRate(p, m);
     this.modal('تعديل: ' + p.name, this.field('name', 'الاسم', 'text', `required value="${esc(p.name)}"`) +
       (t ? `<div class="form-group"><label>المادة</label><select class="form-control" name="subject" required>${this.subjectOptions(p.subject)}</select></div>
             <div class="form-group"><label>المستوى</label><select class="form-control" name="level">${this.levelOptions(p.level)}</select></div>`
-         : this.sectionSelect(this.secOf(p))) +
+         : this.startFields(p) + this.sectionSelect(this.secOf(p))) +
       this.field('new_val', t ? `نسبة جديدة % (الحالية ${cur}%)` : `راتب جديد (الحالي ${fmt(cur)} دج)`, 'number', 'min="0" step="1" placeholder="اتركه فارغاً بلا تغيير"') +
       this.monthSelect('from_month', m, 'يسري ابتداءً من شهر') +
       `<div class="row"><button type="button" class="btn-sm" onclick="dashboardService.deletePayee('${id}')">🗑️ حذف (إن لم تكن له دفعات)</button></div>`,
     async (f) => {
       const upd = { name: f.name.trim() };
-      if (t) { upd.subject = f.subject; upd.level = f.level || null; } else upd.section = f.section;
+      if (t) { upd.subject = f.subject; upd.level = f.level || null; } else { upd.section = f.section; upd.start_date = f.start_date || null; upd.prorate_first = f.prorate_first === '1'; }
       if (f.new_val !== '') {
         const v = Number(f.new_val);
         if (t) { const r = histPatch(p.pct, p.pct_history, v, f.from_month); upd.pct = r.base; upd.pct_history = r.hist; }
