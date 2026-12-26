@@ -52,6 +52,7 @@ class DashboardService {
     this._cacheAt = 0;
     this.expMonth = 'all';
     this.expSection = 'all';
+    this.absences = [];
     this.stuView = 'subject';        // عرض الطلاب: حسب المادة (قوائم منسدلة) أو قائمة واحدة
     this.openGroups = new Set();
     this.limits = { payments: 100, expenses: 100 };
@@ -160,10 +161,11 @@ class DashboardService {
     if (settings.data) this.settings = { ...this.settings, ...settings.data };
     this.expenses = exp.error ? [] : (exp.data || []); // المصاريف للمدير والمحاسب فقط
 
-    this.payees = []; this.wagePays = [];
+    this.payees = []; this.wagePays = []; this.absences = [];
     if (this.can('write')) {
       const [pe, wp] = await Promise.all([this.fetchAll('payees', 'created_at', true), this.fetchAll('wage_payments', 'created_at', true)]);
       this.payees = pe; this.wagePays = wp;
+      this.absences = await this.fetchAll('staff_absences', 'day', true);
     }
     this._spay = new Map();
     this.payments.forEach((p) => { if (p.period_month) { const k = p.student_id + ':' + p.period_month; this._spay.set(k, (this._spay.get(k) || 0) + Number(p.amount)); } });
@@ -220,23 +222,35 @@ class DashboardService {
   }
   rentAt(m) { return this.valAt(this.settings.rent, this.settings.rent_history, m); }
   salRate(p, m) { return this.valAt(p.base_amount, p.amount_history, m); }
-  // نصيب الشهر m من الراتب بحسب تاريخ البدء (سبتمبر = 1)
-  startFactor(p, m) {
-    if (!p.start_date) return 1;
-    const y = Number(p.start_date.slice(0, 4)), mo = Number(p.start_date.slice(5, 7)), day = Number(p.start_date.slice(8, 10));
-    const idx = (y - this.settings.school_year_start) * 12 + (mo - 9) + 1;
-    if (m < idx) return 0;
-    if (m > idx || p.prorate_first === false) return 1;
-    const days = new Date(y, mo, 0).getDate();
-    return (days - day + 1) / days;
+  // فترة راتب الشهر m: تبدأ يوم البدء من ذلك الشهر وتنتهي قبل اليوم نفسه من الشهر الموالي
+  periodDate(m, day) {
+    const sy = this.settings.school_year_start;
+    const cm = ((m + 7) % 12) + 1, y = cm >= 9 ? sy : sy + 1;   // m = 13 يعني سبتمبر من السنة الموالية
+    const base = m > 12 ? { y: sy + 1, cm: 9 } : { y, cm };
+    const last = new Date(base.y, base.cm, 0).getDate();
+    return `${base.y}-${String(base.cm).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
   }
-  salAt(p, m) { return this.salRate(p, m) * this.startFactor(p, m); }
+  payDay(p) { return p.start_date ? Number(p.start_date.slice(8, 10)) : 1; }
+  period(p, m) {
+    const day = this.payDay(p);
+    const from = this.periodDate(m, day), pay = this.periodDate(m + 1, day);
+    const t = new Date(pay + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() - 1);
+    return { from, to: t.toISOString().slice(0, 10), pay, active: !p.start_date || from >= p.start_date };
+  }
+  absencesIn(p, m) {
+    const { from, to } = this.period(p, m);
+    return this.absences.filter((a) => a.payee_id === p.id && a.day >= from && a.day <= to);
+  }
+  deduction(p, m) {
+    if (!this.period(p, m).active) return 0;
+    const rate = this.salRate(p, m);
+    return Math.min(rate, rate / (this.settings.salary_day_divisor || 30) * this.absencesIn(p, m).length);
+  }
+  // صافي راتب فترة الشهر m
+  salAt(p, m) { return this.period(p, m).active ? this.salRate(p, m) - this.deduction(p, m) : 0; }
   startFields(p) {
     return this.field('start_date', 'تاريخ البدء في العمل', 'date', `value="${esc(p?.start_date || '')}"`) +
-      `<div class="form-group"><label>راتب شهر البدء</label><select class="form-control" name="prorate_first">
-        <option value="1" ${p?.prorate_first === false ? '' : 'selected'}>بحسب الأيام المتبقية من الشهر</option>
-        <option value="0" ${p?.prorate_first === false ? 'selected' : ''}>راتب شهر كامل</option></select></div>
-      <p class="text-muted">لا يُحتسب راتب للأشهر السابقة لتاريخ البدء. اتركه فارغاً إن كان يعمل منذ بداية السنة.</p>`;
+      '<p class="text-muted">يُدفع الراتب كاملاً بعد كل شهر من تاريخ البدء (من بدأ يوم 16 يقبض يوم 16)، مع خصم أيام الغياب. اتركه فارغاً لمن يعمل منذ بداية السنة (يُدفع أول كل شهر).</p>';
   }
   pcAt(t, m, subj) {
     const base = t.pct != null && t.pct !== '' ? t.pct : (subj ? Number(subj.teacher_pct) || 0 : 0);
@@ -262,7 +276,13 @@ class DashboardService {
     }
     return a * this.pcAt(t, m, subj) / 100;
   }
-  pdue(p, m) { return p.kind === 'teacher' ? this.tp(p, m) : (m <= this.settings.due_month ? this.salAt(p, m) : 0); }
+  today() { return todayStr(); }
+  today() { return todayStr(); }
+  isPayable(p, m) { return this.today() >= this.period(p, m).pay; }
+  pdue(p, m) {
+    if (p.kind === 'teacher') return this.tp(p, m);
+    return m <= this.settings.due_month && this.isPayable(p, m) ? this.salAt(p, m) : 0;
+  }
   ppaid(p, m) { return this.wagePays.filter((w) => w.payee_id === p.id && (!m || w.period_month === m)).reduce((a, w) => a + Number(w.amount), 0); }
   prest(p) { let r = 0; for (let m = 1; m <= 12; m++) r += Math.max(0, this.pdue(p, m) - this.ppaid(p, m)); return r; }
   fixedCost(m) { return m <= this.settings.due_month ? this.rentAt(m) + this.staffList().reduce((a, b) => a + this.salAt(b, m), 0) : 0; }
@@ -771,7 +791,7 @@ class DashboardService {
   render_wages() {
     const row = (p) => {
       const due = p.kind === 'teacher' ? Array.from({ length: 12 }, (_, i) => this.tp(p, i + 1)).reduce((a, b) => a + b, 0)
-        : Array.from({ length: this.settings.due_month }, (_, i) => this.salAt(p, i + 1)).reduce((a, b) => a + b, 0);
+        : Array.from({ length: this.settings.due_month }, (_, i) => this.pdue(p, i + 1)).reduce((a, b) => a + b, 0);
       const rest = this.prest(p);
       return `<tr onclick="dashboardService.openPayee('${p.id}')" style="cursor:pointer"><td>${esc(p.name)}<br><span class="text-muted">${
         p.kind === 'teacher' ? esc(p.subject) + (p.level ? ' · ' + esc(p.level) : '') : 'راتب ' + fmt(this.salRate(p, this.settings.due_month)) + ' دج/شهر · ' + SECTIONS[this.secOf(p)] + (p.start_date ? ' · منذ ' + esc(p.start_date) : '')}</span></td>
@@ -782,8 +802,46 @@ class DashboardService {
     const addBtns = this.can('admin') ? `<div class="row noprint"><button class="btn btn-primary" onclick="dashboardService.addPayee('teacher')">+ أستاذ</button><button class="btn btn-primary" onclick="dashboardService.addPayee('staff')">+ موظف</button></div>` : '';
     return `${addBtns}<div class="card"><h3>👩‍🏫 الأساتذة (${T.length})</h3><p class="text-muted">النسبة من رسوم المادة ${this.settings.calc_basis === 'due' ? 'المستحقة' : 'المدفوعة'}. اضغط على الاسم لعرض التفاصيل وتسجيل دفعة.</p>
       <div class="table-wrap"><table>${head}<tbody>${T.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد أساتذة</td></tr>'}</tbody></table></div></div>
-      <div class="card"><h3>🧑‍💼 الموظفون (${F.length})</h3><div class="table-wrap"><table>${head}<tbody>${F.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد موظفون</td></tr>'}</tbody></table></div></div>
+      <div class="card"><h3>🧑‍💼 الموظفون (${F.length})</h3><p class="text-muted">الراتب يُدفع بعد كل شهر من تاريخ البدء، ويُخصم منه الغياب. اضغط على الاسم لتسجيل الغياب أو الدفع.</p><div class="table-wrap"><table>${head}<tbody>${F.map(row).join('') || '<tr><td colspan="4" class="text-muted">لا يوجد موظفون</td></tr>'}</tbody></table></div></div>
       <div class="card"><h3>🏢 الإيجار</h3><p>الإيجار الشهري: <b>${fmt(this.rentAt(this.settings.due_month))}</b> دج &nbsp;·&nbsp; مجموع الثوابت لشهر ${MONTHS[this.settings.due_month - 1]}: <b>${fmt(this.fixedCost(this.settings.due_month))}</b> دج</p></div>`;
+  }
+
+  firstUnpaid(p) {
+    for (let m = 1; m <= 12; m++) if (this.pdue(p, m) - this.ppaid(p, m) > 0.5) return m;
+    return this.settings.due_month;
+  }
+
+  async addAbsence(id) {
+    const day = document.getElementById('absDay').value;
+    if (!day) { alert('اختر يوم الغياب'); return; }
+    const { error } = await supabase.from('staff_absences').insert({ payee_id: id, day, recorded_by: this.userId });
+    if (error) { alert(error.code === '23505' ? 'هذا اليوم مسجّل من قبل' : error.message); return; }
+    await this.reopenPayee(id);
+  }
+  async removeAbsence(absId, id) {
+    const { error } = await supabase.from('staff_absences').delete().eq('id', absId);
+    if (error) { alert(error.message); return; }
+    await this.reopenPayee(id);
+  }
+  async reopenPayee(id) { this.invalidate(); await this.switchSection('wages'); this.openPayee(id); }
+
+  short(d) { return `${d.slice(8, 10)}/${d.slice(5, 7)}`; }
+
+  staffSheet(p) {
+    const rows = [];
+    for (let m = 1; m <= this.settings.due_month; m++) {
+      const per = this.period(p, m);
+      if (!per.active) continue;
+      const net = this.salAt(p, m), paid = this.ppaid(p, m), n = this.absencesIn(p, m).length, ready = this.isPayable(p, m);
+      const state = !ready ? `يُدفع يوم ${per.pay}` : (net - paid > 0.5 ? `<span class="neg">متبقٍّ ${fmt(net - paid)}</span>` : 'مسدّد');
+      rows.push(`<tr class="${ready ? '' : 'muted'}"><td>${this.short(per.from)} → ${this.short(per.to)}</td><td>${n ? n + ' (−' + fmt(this.deduction(p, m)) + ')' : '0'}</td><td>${fmt(net)}</td><td>${fmt(paid)}</td><td>${state}</td></tr>`);
+    }
+    const abs = this.absences.filter((a) => a.payee_id === p.id);
+    return `<div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الغياب</th><th>الصافي</th><th>المدفوع</th><th>الحالة</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="5" class="text-muted">لم تبدأ أي فترة بعد</td></tr>'}</tbody></table></div>
+      <h4 style="margin:.8rem 0 .4rem">أيام الغياب</h4>
+      <p>${abs.map((a) => `<span class="badge">${esc(a.day)} <button type="button" class="btn-sm" onclick="dashboardService.removeAbsence('${a.id}','${p.id}')">✕</button></span>`).join(' ') || '<span class="text-muted">لا غياب مسجّل</span>'}</p>
+      <div class="row"><input type="date" id="absDay" class="form-control" style="width:auto" value="${this.today()}"><button type="button" class="btn btn-secondary" onclick="dashboardService.addAbsence('${p.id}')">+ تسجيل غياب</button></div>
+      <p class="text-muted">كل يوم غياب يُخصم منه الراتب ÷ ${this.settings.salary_day_divisor || 30}.</p>`;
   }
 
   openPayee(id) {
@@ -795,11 +853,15 @@ class DashboardService {
       if (d > 0 || pd > 0) rows.push(`<tr><td>${MONTHS[m - 1]}</td><td>${fmt(d)}</td><td>${fmt(pd)}</td><td class="${d - pd > 0.5 ? 'neg' : ''}">${fmt(Math.max(0, d - pd))}</td></tr>`);
     }
     const hist = this.wagePays.filter((w) => w.payee_id === id).sort((a, b) => String(a.paid_on).localeCompare(String(b.paid_on)));
-    const body = `<div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="4" class="text-muted">لا مستحقات</td></tr>'}</tbody></table></div>
+    const sheet = p.kind === 'staff' ? this.staffSheet(p)
+      : `<div class="table-wrap"><table><thead><tr><th>الشهر</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="4" class="text-muted">لا مستحقات</td></tr>'}</tbody></table></div>`;
+    const first = this.firstUnpaid(p), rest = this.pdue(p, first) - this.ppaid(p, first);
+    const body = sheet + `
       <p class="text-muted" style="margin:.6rem 0">الدفعات: ${hist.map((w) => `${esc(w.paid_on)} (${MONTHS[w.period_month - 1]}): ${fmt(w.amount)}`).join(' · ') || 'لا توجد'}</p>
       ${this.can('admin') ? `<button type="button" class="btn-sm" onclick="dashboardService.editPayee('${id}')">✏️ تعديل بيانات ${p.kind === 'teacher' ? 'الأستاذ' : 'الموظف'}</button>` : ''}
       <h4 style="margin:.8rem 0 .4rem">تسجيل دفعة جديدة</h4>` +
-      this.monthSelect('period_month', this.settings.due_month, 'عن شهر') + this.field('amount', 'المبلغ (دج)', 'number', 'required min="1" step="1"') +
+      this.monthSelect('period_month', first, p.kind === 'staff' ? 'عن فترة تبدأ في شهر' : 'عن شهر') +
+      this.field('amount', 'المبلغ (دج)', 'number', `required min="1" step="1" ${rest > 0.5 ? 'value="' + Math.round(rest) + '"' : ''}`) +
       this.field('paid_on', 'تاريخ الدفع', 'date', `value="${todayStr()}" required`);
     this.modal(p.name, body, async (f) => {
       const { error } = await supabase.from('wage_payments').insert({ payee_id: id, period_month: Number(f.period_month), paid_on: f.paid_on, amount: Number(f.amount), recorded_by: this.userId });
@@ -944,6 +1006,7 @@ class DashboardService {
       ${row('الشهر الحالي للحساب', `يُحسب المستحق حتى ${MONTHS[this.settings.due_month - 1]}`, adm ? b('تغيير', 'setDueMonth()') : '')}
       ${row('الإيجار الشهري', `${fmt(this.rentAt(this.settings.due_month))} دج`, adm ? b('تغيير', 'setRent()') : '')}
       ${row('أساس حساب أجر الأستاذ', this.settings.calc_basis === 'due' ? 'من الرسوم المستحقة' : 'من الرسوم المدفوعة', adm ? b('تغيير', 'setBasis()') : '')}
+      ${row('خصم يوم الغياب', `الراتب ÷ ${this.settings.salary_day_divisor || 30}`, adm ? b('تغيير', 'setDivisor()') : '')}
       ${row('رسائل الأولياء', 'نص رسالة الغياب ورسالة المستحقات', adm ? b('تعديل', 'editMessages()') : '')}</div>
       <div class="card"><div class="section-header"><h3>🎓 المستويات والأسعار</h3>${adm ? b('+ مستوى', 'addLevel()', 'btn-primary') : ''}</div>
         <div class="table-wrap"><table><thead><tr><th>المستوى</th><th>السعر الشهري</th><th>الحساب</th><th></th></tr></thead><tbody>${lv}</tbody></table></div>
@@ -1006,6 +1069,13 @@ class DashboardService {
       if (error) throw error;
     });
   }
+  setDivisor() {
+    this.modal('خصم يوم الغياب', this.field('n', 'يُقسَّم الراتب على (عدد أيام)', 'number', `required min="1" max="31" step="1" value="${this.settings.salary_day_divisor || 30}"`),
+    async (f) => {
+      const { error } = await supabase.from('finance_settings').update({ salary_day_divisor: Number(f.n), updated_at: new Date().toISOString() }).eq('id', 1);
+      if (error) throw error;
+    });
+  }
   setBasis() {
     this.modal('أساس حساب أجر الأستاذ', `<div class="form-group"><label>تُحسب نسبة الأستاذ من</label><select class="form-control" name="calc_basis">
       <option value="due" ${this.settings.calc_basis === 'due' ? 'selected' : ''}>الرسوم المستحقة</option><option value="paid" ${this.settings.calc_basis === 'paid' ? 'selected' : ''}>الرسوم المدفوعة فعلاً</option></select></div>`,
@@ -1029,7 +1099,7 @@ class DashboardService {
     async (f) => {
       const row = { legacy_id: 'n-' + Math.random().toString(36).slice(2, 10), kind, name: f.name.trim() };
       if (t) Object.assign(row, { section: 'subjects', subject: f.subject, level: f.level || null, pct: f.pct === '' ? null : Number(f.pct) });
-      else Object.assign(row, { base_amount: Number(f.salary) || 0, section: f.section, start_date: f.start_date || null, prorate_first: f.prorate_first === '1' });
+      else Object.assign(row, { base_amount: Number(f.salary) || 0, section: f.section, start_date: f.start_date || null });
       const { error } = await supabase.from('payees').insert(row);
       if (error) throw error;
     });
@@ -1049,7 +1119,7 @@ class DashboardService {
       `<div class="row"><button type="button" class="btn-sm" onclick="dashboardService.deletePayee('${id}')">🗑️ حذف (إن لم تكن له دفعات)</button></div>`,
     async (f) => {
       const upd = { name: f.name.trim() };
-      if (t) { upd.subject = f.subject; upd.level = f.level || null; } else { upd.section = f.section; upd.start_date = f.start_date || null; upd.prorate_first = f.prorate_first === '1'; }
+      if (t) { upd.subject = f.subject; upd.level = f.level || null; } else { upd.section = f.section; upd.start_date = f.start_date || null; }
       if (f.new_val !== '') {
         const v = Number(f.new_val);
         if (t) { const r = histPatch(p.pct, p.pct_history, v, f.from_month); upd.pct = r.base; upd.pct_history = r.hist; }
@@ -1096,11 +1166,11 @@ class DashboardService {
   async exportBackup() {
     try {
       const get = (t, o) => this.fetchAll(t, o, true);
-      const [students, student_subjects, payments, expenses, payees, wage_payments, student_attendance, fee_levels, fee_subjects, settings] = await Promise.all([
+      const [students, student_subjects, payments, expenses, payees, wage_payments, student_attendance, fee_levels, fee_subjects, settings, staff_absences] = await Promise.all([
         get('students', 'created_at'), get('student_subjects', 'created_at'), get('payments', 'created_at'), get('expenses', 'created_at'), get('payees', 'created_at'),
-        get('wage_payments', 'created_at'), get('student_attendance', 'created_at'), get('fee_levels', 'sort_order'), get('fee_subjects', 'sort_order'), get('finance_settings', 'id')]);
+        get('wage_payments', 'created_at'), get('student_attendance', 'created_at'), get('fee_levels', 'sort_order'), get('fee_subjects', 'sort_order'), get('finance_settings', 'id'), get('staff_absences', 'created_at')]);
       const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), app: 'school-finance', students, student_subjects, payments, expenses, payees,
-        wage_payments, student_attendance, fee_levels, fee_subjects, finance_settings: settings }, null, 1)], { type: 'application/json' });
+        wage_payments, student_attendance, fee_levels, fee_subjects, finance_settings: settings, staff_absences }, null, 1)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob); a.download = `school-backup-${todayStr()}.json`; a.click();
       authService.logSecurityEvent('BACKUP_EXPORTED', { students: students.length, payments: payments.length });
